@@ -1756,6 +1756,10 @@ input[type="checkbox"] {
   will-change: transform;
 }
 
+/* Pixel look: square badges to match the blocks of the scene. */
+.look-pixel .car-label,
+.look-pixel .track-label { border-radius: 0; }
+
 /* A driver badge is never covered by the name of a sector or a pit box. */
 .car-label { z-index: 1; }
 .car-label.strong { font: 700 10px/16px var(--font-mono); }

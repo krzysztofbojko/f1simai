@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Track } from '../../track/Track';
 import { Textures } from './Textures';
+import { Look, PixelArt } from './PixelArt';
 import { Point2, stripGeometry, offsetPolyline } from './Geometry';
 import { PIT_BOX_DEPTH, PIT_LANE_WIDTH } from '../../track/PitLane';
 import { Population } from '../../ai/Population';
@@ -18,6 +19,50 @@ const CITY = { aspect: 2048 / 372, height: 45, gap: 15, depth: 40, topHeight: H.
 const GRANDSTAND = { aspect: 2048 / 386, length: 120, gap: 8, depth: 18 };
 /** Every third 36 m stretch of barrier carries the sponsor banners. */
 const AD_STRETCH = 36;
+
+/** The maps of one look, with their repeats in metres per tile already set. */
+interface TrackMaps {
+  asphalt: THREE.Texture; asphaltRough: THREE.Texture | null; grass: THREE.Texture; ground: THREE.Texture; gravel: THREE.Texture;
+  kerb: THREE.Texture; barrier: THREE.Texture; barrierAds: THREE.Texture; trees: THREE.Texture; canopy: THREE.Texture;
+  cityDay: THREE.Texture; cityNight: THREE.Texture; rooftops: THREE.Texture; grandstand: THREE.Texture; standRoof: THREE.Texture;
+}
+
+/** One tile of the map covers `u` metres along and `v` across; 1 keeps the strip's own 0..1. */
+function tile<T extends THREE.Texture>(t: T, u: number, v = 1): T {
+  t.repeat.set(1 / u, 1 / v);
+  return t;
+}
+
+/** Repeats sized for the generated images in public/textures. */
+function realMaps(): TrackMaps {
+  const asphalt = Textures.asphalt();
+  return {
+    asphalt: tile(asphalt.map, 8, 8), asphaltRough: tile(asphalt.roughnessMap, 8, 8),
+    grass: tile(Textures.grass(), 6, 3), // the image is 2:1
+    ground: tile(Textures.ground(), 24, 24),
+    gravel: tile(Textures.gravel(), 4, 4),
+    kerb: tile(Textures.kerb(), 4), // two red/white pairs of 1 m blocks
+    barrier: tile(Textures.barrier(), 3), barrierAds: tile(Textures.barrier('barrier_ads.webp'), 3),
+    trees: tile(Textures.billboard('trees.webp'), TREES.height * TREES.aspect),
+    canopy: tile(Textures.billboard('canopy.webp'), TREES.depth * TREES.topAspect),
+    cityDay: tile(Textures.billboard('city_day.webp'), CITY.height * CITY.aspect),
+    cityNight: tile(Textures.billboard('city_night.webp'), CITY.height * CITY.aspect),
+    rooftops: tile(Textures.billboard('rooftops.webp'), CITY.depth * CITY.topAspect),
+    grandstand: Textures.billboard('grandstand.webp'),
+    standRoof: tile(Textures.billboard('stand_roof.webp'), GRANDSTAND.depth * 4),
+  };
+}
+
+function pixelMaps(): TrackMaps {
+  return {
+    asphalt: tile(PixelArt.asphalt(), 16, 16), asphaltRough: null,
+    grass: tile(PixelArt.grass(), 16, 16), ground: tile(PixelArt.ground(), 48, 48), gravel: tile(PixelArt.gravel(), 8, 8),
+    kerb: tile(PixelArt.kerb(), 4), barrier: tile(PixelArt.barrier(), 3), barrierAds: tile(PixelArt.barrierAds(), 12),
+    trees: tile(PixelArt.trees(), 64), canopy: tile(PixelArt.canopy(), 48),
+    cityDay: tile(PixelArt.city(false), 180), cityNight: tile(PixelArt.city(true), 180), rooftops: tile(PixelArt.rooftops(), 160),
+    grandstand: PixelArt.grandstand(), standRoof: tile(PixelArt.standRoof(), 72),
+  };
+}
 
 export interface StaticLabel { text: string; x: number; y: number; color: string; className: string }
 
@@ -55,12 +100,14 @@ export class TrackMesh {
   private readonly grandstand: THREE.MeshStandardMaterial;
   private readonly canopy: THREE.MeshStandardMaterial;
   private readonly city: THREE.MeshStandardMaterial;
-  private readonly cityDay = Textures.billboard('city_day.webp');
-  private readonly cityNight = Textures.billboard('city_night.webp');
   private readonly rooftops: THREE.MeshStandardMaterial;
   private readonly standRoof: THREE.MeshStandardMaterial;
   /** Street circuit: a skyline in place of the tree line. */
   private street = false;
+  private night = false;
+  /** Maps of the looks used so far; a look's images load when it is first shown. */
+  private readonly maps: Partial<Record<Look, TrackMaps>> = {};
+  private look: Look = 'real';
   private readonly checker: THREE.MeshStandardMaterial;
   private readonly pitLine: THREE.MeshBasicMaterial;
   private readonly dashTexture = Textures.dashes();
@@ -78,51 +125,24 @@ export class TrackMesh {
     this.asphalt.envMapIntensity = 1 + 1.5 * w;
   }
 
+  /** The materials start without maps: `setLook` fills them in. */
   constructor() {
-    const asphalt = Textures.asphalt();
-    // Repeats are metres per tile, sized for the generated images in public/textures.
-    asphalt.map.repeat.set(1 / 8, 1 / 8);
-    asphalt.roughnessMap.repeat.copy(asphalt.map.repeat);
-    this.asphalt = decal(new THREE.MeshStandardMaterial({ map: asphalt.map, roughnessMap: asphalt.roughnessMap, roughness: 1, metalness: 0 }), 2);
-
-    const grass = Textures.grass();
-    grass.repeat.set(1 / 6, 1 / 3); // the image is 2:1
-    this.grass = decal(new THREE.MeshStandardMaterial({ map: grass, roughness: 0.95 }), 1);
-    const ground = Textures.ground();
-    ground.repeat.set(1 / 24, 1 / 24);
-    this.ground = new THREE.MeshStandardMaterial({ map: ground, roughness: 1, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8 });
-
-    const gravel = Textures.gravel();
-    gravel.repeat.set(1 / 4, 1 / 4);
-    this.gravel = new THREE.MeshStandardMaterial({ map: gravel, roughness: 1, side: THREE.DoubleSide });
-
-    const kerb = Textures.kerb();
-    kerb.repeat.set(1 / 4, 1); // two red/white pairs of 1 m blocks
-    this.kerb = decal(new THREE.MeshStandardMaterial({ map: kerb, roughness: 0.55 }), 4);
+    this.asphalt = decal(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 }), 2);
+    this.grass = decal(new THREE.MeshStandardMaterial({ roughness: 0.95 }), 1);
+    this.ground = new THREE.MeshStandardMaterial({ roughness: 1, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8 });
+    this.gravel = new THREE.MeshStandardMaterial({ roughness: 1, side: THREE.DoubleSide });
+    this.kerb = decal(new THREE.MeshStandardMaterial({ roughness: 0.55 }), 4);
     this.paint = decal(new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.6 }), 3);
 
-    const barrier = Textures.barrier();
-    barrier.repeat.set(1 / 3, 1);
-    this.barrier = new THREE.MeshStandardMaterial({ map: barrier, roughness: 0.7, side: THREE.DoubleSide });
-    const ads = Textures.barrier('barrier_ads.webp');
-    ads.repeat.copy(barrier.repeat);
-    this.barrierAds = new THREE.MeshStandardMaterial({ map: ads, roughness: 0.6, side: THREE.DoubleSide });
+    this.barrier = new THREE.MeshStandardMaterial({ roughness: 0.7, side: THREE.DoubleSide });
+    this.barrierAds = new THREE.MeshStandardMaterial({ roughness: 0.6, side: THREE.DoubleSide });
 
-    const trees = Textures.billboard('trees.webp');
-    trees.repeat.set(1 / (TREES.height * TREES.aspect), 1);
-    this.trees = new THREE.MeshStandardMaterial({ map: trees, alphaTest: 0.5, roughness: 0.9, side: THREE.DoubleSide });
-    this.grandstand = new THREE.MeshStandardMaterial({ map: Textures.billboard('grandstand.webp'), alphaTest: 0.5, roughness: 0.8, side: THREE.DoubleSide });
-    const canopy = Textures.billboard('canopy.webp');
-    canopy.repeat.set(1 / (TREES.depth * TREES.topAspect), 1);
-    this.canopy = new THREE.MeshStandardMaterial({ map: canopy, alphaTest: 0.5, roughness: 0.9, side: THREE.DoubleSide });
-    for (const t of [this.cityDay, this.cityNight]) t.repeat.set(1 / (CITY.height * CITY.aspect), 1);
-    this.city = new THREE.MeshStandardMaterial({ map: this.cityDay, alphaTest: 0.5, roughness: 0.6, side: THREE.DoubleSide });
-    const rooftops = Textures.billboard('rooftops.webp');
-    rooftops.repeat.set(1 / (CITY.depth * CITY.topAspect), 1);
-    this.rooftops = decal(new THREE.MeshStandardMaterial({ map: rooftops, roughness: 0.9 }), 1);
-    const roof = Textures.billboard('stand_roof.webp');
-    roof.repeat.set(1 / (GRANDSTAND.depth * 4), 1);
-    this.standRoof = new THREE.MeshStandardMaterial({ map: roof, roughness: 0.5, side: THREE.DoubleSide });
+    this.trees = new THREE.MeshStandardMaterial({ alphaTest: 0.5, roughness: 0.9, side: THREE.DoubleSide });
+    this.grandstand = new THREE.MeshStandardMaterial({ alphaTest: 0.5, roughness: 0.8, side: THREE.DoubleSide });
+    this.canopy = new THREE.MeshStandardMaterial({ alphaTest: 0.5, roughness: 0.9, side: THREE.DoubleSide });
+    this.city = new THREE.MeshStandardMaterial({ alphaTest: 0.5, roughness: 0.6, side: THREE.DoubleSide });
+    this.rooftops = decal(new THREE.MeshStandardMaterial({ roughness: 0.9 }), 1);
+    this.standRoof = new THREE.MeshStandardMaterial({ roughness: 0.5, side: THREE.DoubleSide });
 
     const checker = Textures.checker();
     this.checker = decal(new THREE.MeshStandardMaterial({ map: checker, roughness: 0.6 }), 4);
@@ -132,16 +152,36 @@ export class TrackMesh {
     this.pitLine = decal(new THREE.MeshBasicMaterial({ color: 0xffd700, alphaMap: dash, transparent: true, depthWrite: false }), 4);
   }
 
-  /** Street circuits get a skyline instead of trees, with lit windows at night; rebuilds when that changes. */
-  setScenery(street: boolean, night: boolean): void {
-    this.city.map = night ? this.cityNight : this.cityDay;
-    this.city.emissiveMap = night ? this.cityNight : null;
+  /** Swaps every surface's map; the geometry is the same in both looks. */
+  setLook(look: Look): void {
+    this.look = look;
+    const maps = this.maps[look] ??= look === 'pixel' ? pixelMaps() : realMaps();
+    this.asphalt.roughnessMap = maps.asphaltRough;
+    for (const name of ['asphalt', 'grass', 'ground', 'gravel', 'kerb', 'barrier', 'barrierAds', 'trees', 'canopy', 'rooftops', 'grandstand', 'standRoof'] as const) {
+      this[name].map = maps[name];
+      this[name].needsUpdate = true;
+    }
+    this.lightCity();
+  }
+
+  /** The skyline for the time of day, with lit windows at night. */
+  private lightCity(): void {
+    const maps = this.maps[this.look], night = this.night;
+    if (!maps) return;
+    this.city.map = night ? maps.cityNight : maps.cityDay;
+    this.city.emissiveMap = night ? maps.cityNight : null;
     this.city.emissive.set(night ? 0xffffff : 0x000000);
     this.city.needsUpdate = true;
     // Rooftops catch the city glow, so the top camera still shows the blocks at night.
     this.rooftops.emissiveMap = night ? this.rooftops.map : null;
     this.rooftops.emissive.set(night ? 0x3a3a3a : 0x000000);
     this.rooftops.needsUpdate = true;
+  }
+
+  /** Street circuits get a skyline instead of trees; rebuilds when that changes. */
+  setScenery(street: boolean, night: boolean): void {
+    this.night = night;
+    this.lightCity();
     if (street === this.street) return;
     this.street = street;
     this.builtKey = '';
@@ -297,7 +337,7 @@ export class TrackMesh {
       const u1 = u + len;
       index = Math.floor(u / AD_STRETCH) % 3 === 0 ? ads : plain;
       quad([[a[0], 0, a[1]], [b[0], 0, b[1]], [b[0], height, b[1]], [a[0], height, a[1]]], [nx / t, 0, ny / t], u, u1, 0, 1);
-      quad([[c[0], 0, c[1]], [d[0], 0, d[1]], [d[0], height, d[1]], [c[0], height, c[1]]], [-nx / t, 0, -ny / t], u, u1, 0, 1);
+      quad([[c[0], 0, c[1]], [d[0], 0, d[1]], [d[0], height, d[1]], [c[0], height, c[1]]], [-nx / t, 0, -ny / t], -u, -u1, 0, 1); // seen from behind: u reversed, so the boards read left to right
       quad([[a[0], height, a[1]], [b[0], height, b[1]], [d[0], height, d[1]], [c[0], height, c[1]]], [0, 1, 0], u, u1, 0.9, 1);
       u = u1;
     }

@@ -111,7 +111,7 @@ class App {
     this.brainCanvas = document.getElementById('brain-canvas') as HTMLCanvasElement;
     this.gMeterCanvas = document.getElementById('g-meter-canvas') as HTMLCanvasElement;
     this.learningChartCanvas = document.getElementById('learning-chart') as HTMLCanvasElement;
-    this.renderer = new SceneRenderer(this.canvas, document.getElementById('canvas-wrapper')!);
+    this.renderer = new SceneRenderer(this.canvas, document.getElementById('canvas-wrapper')!, loadSetting('f1_look') === 'real' ? 'real' : 'pixel');
 
     const initDims = Car.getDimensionsForTrackWidth(this.trackWidth);
     this.track = Presets.createGrandPrixTrack(initDims.effectiveTrackWidth);
@@ -814,6 +814,15 @@ class App {
         this.renderer.showCarSpeed = checkCarSpeed.checked;
       });
     }
+
+    // Look of the scene: pixel art or realistic
+    const selectLook = document.getElementById('select-look') as HTMLSelectElement;
+    selectLook.value = loadSetting('f1_look') === 'real' ? 'real' : 'pixel';
+    selectLook.addEventListener('change', () => {
+      const look = selectLook.value === 'real' ? 'real' : 'pixel';
+      this.renderer.setLook(look);
+      try { localStorage.setItem('f1_look', look); } catch {}
+    });
 
     // Racing line checkbox
     const checkRacingLine = document.getElementById('check-racing-line') as HTMLInputElement;

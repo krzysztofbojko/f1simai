@@ -35,6 +35,12 @@ export class CameraRig {
   chaseDistance = 10;
   cockpitFov = 75;
 
+  /** Size of the picture in large pixels (pixel look; 0: off). See `updateTop`. */
+  private cols = 0;
+  private rows = 0;
+  /** CSS pixels by which the top view's picture has to move to sit exactly on `target`. */
+  readonly snapOffset = new THREE.Vector2();
+
   private tilt = TOP_TILT;
   private width = 1;
   private height = 1;
@@ -108,13 +114,26 @@ export class CameraRig {
     }
   }
 
+  setPixelGrid(cols: number, rows: number): void { this.cols = cols; this.rows = rows; }
+
+  /**
+   * In the pixel look the top camera moves in whole large pixels, so the same spot of ground always
+   * falls on the same pixel and the picture does not shimmer while it scrolls; `snapOffset` is the rest.
+   */
   private updateTop(): void {
     const c = this.ortho, hw = this.width / (2 * this.zoom), hh = this.height / (2 * this.zoom);
     c.left = -hw; c.right = hw; c.top = hh; c.bottom = -hh;
     c.updateProjectionMatrix();
-    c.position.set(this.target.x, Math.sin(this.tilt) * TOP_DISTANCE, this.target.y + Math.cos(this.tilt) * TOP_DISTANCE);
+    let { x, y } = this.target;
+    if (this.cols && !this.inDrawMode) {
+      const sin = Math.sin(this.tilt), gx = 2 * hw / this.cols, gy = 2 * hh / this.rows / sin;
+      x = Math.round(x / gx) * gx;
+      y = Math.round(y / gy) * gy;
+      this.snapOffset.set((x - this.target.x) * this.zoom, (y - this.target.y) * sin * this.zoom);
+    } else this.snapOffset.set(0, 0);
+    c.position.set(x, Math.sin(this.tilt) * TOP_DISTANCE, y + Math.cos(this.tilt) * TOP_DISTANCE);
     c.up.set(0, 0, -1);
-    c.lookAt(this.target.x, 0, this.target.y);
+    c.lookAt(x, 0, y);
     c.updateMatrixWorld();
   }
 

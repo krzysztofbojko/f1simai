@@ -14,6 +14,8 @@ import { RaceHud } from './Hud';
 import { Dashboard } from './Dashboard';
 import { Textures } from './Textures';
 import { Rain } from './Rain';
+import { Look, PixelArt } from './PixelArt';
+import { PixelPass } from './PixelPass';
 import type { WeatherState } from '../../physics/Weather';
 
 export interface FrameState {
@@ -49,6 +51,11 @@ const SKIES: Record<SkyKind, { file: string; sun: number; sunColor: number; hemi
   night: { file: 'sky_night.webp', sun: 2.6, sunColor: 0xeef2ff, hemi: 0.7, env: 0.6, fog: 0x2a2633 },
 };
 
+/** Side of one block of the pixel look (CSS pixels): finer on the map, where the whole circuit is in view. */
+const PIXEL = { near: 3, map: 2, mapBelowZoom: 4 };
+/** Haze of the pixel skies: the colour of their hills. */
+const PIXEL_FOG: Record<SkyKind, number> = { day: 0x9cc6da, overcast: 0x9aa5ab, night: 0x2a2448 };
+
 /** Cloud cover above which a day sky turns overcast, and below which it clears again. */
 const OVERCAST_ON = 0.65, OVERCAST_OFF = 0.55;
 
@@ -56,6 +63,8 @@ const OVERCAST_ON = 0.65, OVERCAST_OFF = 0.55;
  * The 3D view of the circuit: Three.js scene with PBR materials, a shadow-casting sun that
  * follows the camera, a sky panorama for the backdrop and reflections, the instanced car fleet,
  * particles and the HTML label/HUD layers. Geometry is procedural; see Textures for the maps.
+ * The pixel look swaps the maps and the car model (PixelArt, VoxelCar) and shows the scene in
+ * large blocks (PixelPass); the simulation and the cameras are the same in both.
  */
 export class SceneRenderer {
   showSensors = true;
@@ -72,7 +81,11 @@ export class SceneRenderer {
   /** The circuit's own sky; clouds turn a day into an overcast one. */
   private circuitSky: SkyKind = 'day';
   private readonly rain = new Rain();
-  private readonly skies = new Map<SkyKind, { sky: THREE.Texture; env: THREE.Texture }>();
+  private readonly skies = new Map<string, { sky: THREE.Texture; env: THREE.Texture }>();
+  private look: Look = 'real';
+  private readonly pixelPass = new PixelPass();
+  private width = 1;
+  private height = 1;
   private readonly trackMesh = new TrackMesh();
   private readonly fleet = new CarFleet();
   private readonly effects = new Effects();
@@ -91,7 +104,7 @@ export class SceneRenderer {
   private fitPending = false;
   private framedBounds: { minX: number; maxX: number; minY: number; maxY: number } | null = null;
 
-  constructor(canvas: HTMLCanvasElement, overlayRoot: HTMLElement) {
+  constructor(canvas: HTMLCanvasElement, private readonly overlayRoot: HTMLElement, look: Look = 'pixel') {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -106,6 +119,7 @@ export class SceneRenderer {
     room.dispose();
     pmrem.dispose();
     this.scene.background = this.groundColor;
+    this.setLook(look);
     this.setSky('day');
 
     this.scene.add(this.hemi);
@@ -124,7 +138,30 @@ export class SceneRenderer {
     this.dashboard = new Dashboard(overlayRoot);
   }
 
+  /** Switches the look at once; the photo textures load when that look is first shown. */
+  setLook(look: Look): void {
+    this.look = look;
+    this.trackMesh.setLook(look);
+    this.fleet.setLook(look);
+    this.effects.setLook(look);
+    this.overlays.setLook(look);
+    this.overlayRoot.classList.toggle('look-pixel', look === 'pixel');
+    if (!this.skyKind) return;
+    const kind = this.skyKind;
+    this.skyKind = null;
+    this.setSky(kind);
+  }
+
+  /** Device pixels per block of the pixel look; 0 in the realistic look. */
+  private blockSize(): number {
+    if (this.look !== 'pixel') return 0;
+    const ppm = this.cameras.pixelsPerMetre, css = ppm !== null && ppm < PIXEL.mapBelowZoom ? PIXEL.map : PIXEL.near;
+    return Math.max(1, Math.round(css * this.renderer.getPixelRatio()));
+  }
+
   resize(width: number, height: number): void {
+    this.width = width;
+    this.height = height;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
     this.cameras.setViewport(width, height);
@@ -175,6 +212,9 @@ export class SceneRenderer {
         this.effectCars.push(f.player);
       }
     }
+    const block = this.blockSize(), ratio = this.renderer.getPixelRatio();
+    const grid = block ? this.pixelPass.resize(this.width * ratio, this.height * ratio, block) : { cols: 0, rows: 0 };
+    rig.setPixelGrid(grid.cols, grid.rows);
     const focus = f.selected ?? (f.player?.isAlive ? f.player : null) ?? f.leader ?? f.cars[0] ?? null;
     rig.update(dt, f.drawMode ? null : focus);
     const cockpit = rig.mode === 'cockpit' && !f.drawMode ? focus : null;
@@ -184,13 +224,13 @@ export class SceneRenderer {
     this.fleet.update(this.views, f.frozen ? 0 : dt, rig.pixelsPerMetre);
     this.effects.group.visible = !f.drawMode;
     if (!f.drawMode) this.effects.update(this.effectCars, f.weather, dt, !f.frozen);
-    this.effects.setProjection(rig.spriteScale(this.renderer.getPixelRatio()), rig.isPerspective);
+    this.effects.setProjection(rig.spriteScale(block ? ratio / block : ratio), rig.isPerspective);
 
     this.overlays.setRacingLine(this.showRacingLine && !f.drawMode ? f.racingLine : null);
     this.overlays.setPlannedLine(this.showRacingLine && !f.drawMode ? f.track : null, f.plannedLine);
     const sensorCar = this.showSensors && !f.drawMode ? (f.selected ?? f.leader) : null;
     // From the cockpit the car's own sensor rays would fill the windscreen.
-    this.overlays.setSensors(sensorCar && sensorCar.isAlive && sensorCar !== cockpit ? sensorCar : null);
+    this.overlays.setSensors(sensorCar && sensorCar.isAlive && sensorCar !== cockpit ? sensorCar : null, sensorCar ? this.fleet.halfLength(sensorCar, rig.pixelsPerMetre) + 0.4 : 0);
     const badge = this.overlays.setDrawing(f.drawMode && f.drawing ? f.drawing.points : null, f.drawing?.mouse ?? null, f.drawing?.anchor ?? null);
     this.trackMesh.checkpoints.visible = this.showCheckpoints;
 
@@ -200,9 +240,12 @@ export class SceneRenderer {
     this.scene.background = perspective ? this.sky : this.groundColor;
     this.scene.fog = perspective ? this.fog : null;
 
-    this.renderer.render(this.scene, rig.active);
+    if (block) this.pixelPass.render(this.renderer, this.scene, rig.active, perspective ? 0 : rig.snapOffset.x * ratio, perspective ? 0 : -rig.snapOffset.y * ratio);
+    else this.renderer.render(this.scene, rig.active);
 
-    this.labels.update(rig, this.views, this.showCarSpeed, f.drawMode ? [] : this.trackMesh.staticLabels, badge);
+    const ppm = rig.pixelsPerMetre, anyCar = this.views[0]?.car;
+    const carHalf = this.look === 'pixel' && ppm && anyCar ? this.fleet.halfLength(anyCar, ppm) * ppm : 0;
+    this.labels.update(rig, this.views, this.showCarSpeed, f.drawMode ? [] : this.trackMesh.staticLabels, badge, carHalf);
     this.hud.update(f.raceState, f.startLights, f.winner, f.drawMode, rig.pixelsPerMetre);
     this.dashboard.update(cockpit, dt);
   }
@@ -226,26 +269,28 @@ export class SceneRenderer {
   private setSky(kind: SkyKind): void {
     if (kind === this.skyKind) return;
     this.skyKind = kind;
-    const look = SKIES[kind];
+    const look = SKIES[kind], pixel = this.look === 'pixel', key = `${this.look} ${kind}`;
     this.sun.intensity = look.sun;
     this.sun.color.set(look.sunColor);
     this.hemi.intensity = look.hemi;
     this.scene.environmentIntensity = look.env;
-    this.fog.color.set(look.fog);
+    this.fog.color.set(pixel ? PIXEL_FOG[kind] : look.fog);
     const show = (loaded: { sky: THREE.Texture; env: THREE.Texture }) => {
-      if (this.skyKind !== kind) return;
+      if (this.skyKind !== kind || (this.look === 'pixel') !== pixel) return;
       this.sky = loaded.sky;
       this.scene.environment = loaded.env;
     };
-    const cached = this.skies.get(kind);
+    const cached = this.skies.get(key);
     if (cached) { show(cached); return; }
-    Textures.skyPanorama(look.file, sky => {
+    const loadedSky = (sky: THREE.Texture) => {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
       const loaded = { sky, env: pmrem.fromEquirectangular(sky).texture };
       pmrem.dispose();
-      this.skies.set(kind, loaded);
+      this.skies.set(key, loaded);
       show(loaded);
-    });
+    };
+    if (pixel) loadedSky(PixelArt.sky(kind));
+    else Textures.skyPanorama(look.file, loadedSky);
   }
 
   private isNewLayout(b: { minX: number; maxX: number; minY: number; maxY: number }): boolean {

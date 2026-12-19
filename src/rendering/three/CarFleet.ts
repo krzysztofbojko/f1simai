@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Car } from '../../physics/Car';
 import { Textures } from './Textures';
+import { Look, PixelArt } from './PixelArt';
+import { voxelCar } from './VoxelCar';
 import { COMPOUND_SPECS } from '../../physics/Tyres';
 
 /** Instances per part; the field is 20 cars plus the player. */
@@ -18,6 +20,8 @@ const PIVOT = 0.32;
  * suspension model reads at broadcast distances.
  */
 const BODY_MOTION_GAIN = 2;
+/** Pixel look: shortest car (CSS pixels) in the top view, so the field stays readable on the whole map. */
+const MIN_SPRITE = 38;
 
 /** `isCockpit`: the camera sits in this car's cockpit, so its helmet is not drawn. */
 export interface CarView { car: Car; isLeader: boolean; isPlayer: boolean; isSelected: boolean; isCockpit?: boolean }
@@ -27,9 +31,10 @@ const pose = { q: new THREE.Quaternion(), e: new THREE.Euler(), v: new THREE.Vec
 /**
  * Model pose of a car: `ground` places the scaled model at its heading, `body` adds pitch (+ nose
  * down) and roll (leans away from the turn) about the pivot and heave down. Model axes: x forward, y up.
+ * `gain` enlarges the whole car.
  */
-export function carPose(car: Car, ground: THREE.Matrix4, body: THREE.Matrix4): void {
-  const { q, e, v, s, tmp } = pose, scale = car.length / MODEL_LENGTH;
+export function carPose(car: Car, ground: THREE.Matrix4, body: THREE.Matrix4, gain = 1): void {
+  const { q, e, v, s, tmp } = pose, scale = car.length / MODEL_LENGTH * gain;
   q.setFromAxisAngle(v.set(0, 1, 0), -car.heading);
   ground.compose(v.set(car.pos.x, 0, car.pos.y), q, s.set(scale, scale, scale));
   const g = car.isAlive ? BODY_MOTION_GAIN : 0;
@@ -114,11 +119,56 @@ function compoundBandGeometry(): THREE.BufferGeometry {
   return mergeGeometries([outer, inner]);
 }
 
+/** Geometry and material of every part that differs between the looks. */
+interface FleetParts {
+  body: [THREE.BufferGeometry, THREE.Material]; carbon: [THREE.BufferGeometry, THREE.Material]; helmet: [THREE.BufferGeometry, THREE.Material];
+  tyres: [THREE.BufferGeometry, THREE.Material | THREE.Material[]]; rims: [THREE.BufferGeometry, THREE.Material]; bands: [THREE.BufferGeometry, THREE.Material];
+  /** Second team colour and the halo: separate meshes of the pixel car only. */
+  trim: [THREE.BufferGeometry, THREE.Material] | null; driver: [THREE.BufferGeometry, THREE.Material] | null;
+}
+
+function realParts(): FleetParts {
+  const sidewall = new THREE.MeshStandardMaterial({ map: Textures.sidewall(), roughness: 0.85 });
+  const tread = new THREE.MeshStandardMaterial({ color: 0x131315, roughness: 0.9 });
+  return {
+    body: [bodyGeometry(), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.35 })],
+    carbon: [carbonGeometry(), new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.45, metalness: 0.3 })],
+    helmet: [new THREE.SphereGeometry(0.135, 16, 12).translate(0.3, 0.7, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2, metalness: 0.1 })],
+    tyres: [tyreGeometry(), [tread, sidewall, sidewall]],
+    rims: [new THREE.CylinderGeometry(0.235, 0.235, WHEEL_WIDTH - 0.05, 24).rotateX(Math.PI / 2), new THREE.MeshStandardMaterial({ map: Textures.rim(), roughness: 0.35, metalness: 0.7 })],
+    bands: [compoundBandGeometry(), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 })],
+    trim: null, driver: null,
+  };
+}
+
+/** Voxel car on eight-sided wheels; matt paint, so the colours stay flat. */
+function pixelParts(): FleetParts {
+  const voxels = voxelCar(), r = WHEEL_RADIUS, w = WHEEL_WIDTH;
+  const matt = (extra: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ roughness: 0.9, ...extra });
+  const coloured = matt({ vertexColors: true });
+  const visor = box(0.05, 0.1, 0.24, 0.44, 0.8, 0);
+  const shade = new Float32Array(visor.getAttribute('position').count * 3).fill(0.01);
+  visor.setAttribute('color', new THREE.BufferAttribute(shade, 3));
+  visor.deleteAttribute('uv');
+  const disc = (inner: number, outer: number, z: number) => mergeGeometries([
+    new THREE.RingGeometry(inner, outer, 8).translate(0, 0, z), new THREE.RingGeometry(inner, outer, 8).rotateY(Math.PI).translate(0, 0, -z)]);
+  return {
+    body: [voxels.paint, coloured], trim: [voxels.trim, coloured], carbon: [voxels.carbon, coloured],
+    driver: [indexed([voxels.driver, visor]), coloured],
+    helmet: [box(0.3, 0.3, 0.3, 0.29, 0.79, 0), matt({})],
+    tyres: [new THREE.CylinderGeometry(r, r, w, 8).rotateX(Math.PI / 2), matt({ color: 0x1b1c26, flatShading: true })],
+    rims: [new THREE.CylinderGeometry(0.2, 0.2, w + 0.04, 8).rotateX(Math.PI / 2), matt({ map: PixelArt.rim() })],
+    bands: [disc(0.2, 0.28, w / 2 + 0.012), matt({})],
+  };
+}
+
 export class CarFleet {
   readonly group = new THREE.Group();
   private readonly body: THREE.InstancedMesh;
   private readonly carbon: THREE.InstancedMesh;
   private readonly helmet: THREE.InstancedMesh;
+  private readonly trim: THREE.InstancedMesh;
+  private readonly driver: THREE.InstancedMesh;
   private readonly tyres: THREE.InstancedMesh;
   private readonly rims: THREE.InstancedMesh;
   private readonly bands: THREE.InstancedMesh;
@@ -126,6 +176,8 @@ export class CarFleet {
   private readonly rings: THREE.InstancedMesh;
   private readonly selection: THREE.Mesh;
   private readonly spin = new WeakMap<Car, number>();
+  private readonly parts: Partial<Record<Look, FleetParts>> = {};
+  private look: Look = 'real';
   private time = 0;
 
   // Scratch objects: the update allocates nothing per frame.
@@ -135,18 +187,14 @@ export class CarFleet {
   private readonly s = new THREE.Vector3();
   private readonly c = new THREE.Color();
   private readonly colorCache = new Map<string, THREE.Color>();
+  private readonly trimCache = new Map<string, THREE.Color>();
 
+  /** The car's parts start empty: `setLook` gives them their geometry and material. */
   constructor() {
-    const paint = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.35 });
-    const carbon = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.45, metalness: 0.3 });
-    const helmet = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2, metalness: 0.1 });
-    const tread = new THREE.MeshStandardMaterial({ color: 0x131315, roughness: 0.9 });
-    const sidewall = new THREE.MeshStandardMaterial({ map: Textures.sidewall(), roughness: 0.85 });
-    const rim = new THREE.MeshStandardMaterial({ map: Textures.rim(), roughness: 0.35, metalness: 0.7 });
-    const band = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
     const light = new THREE.MeshBasicMaterial({ color: 0xff1030, toneMapped: false });
     const ring = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false, toneMapped: false });
 
+    const empty = new THREE.BufferGeometry();
     const make = (geometry: THREE.BufferGeometry, material: THREE.Material | THREE.Material[], count: number, cast = true) => {
       const mesh = new THREE.InstancedMesh(geometry, material, count);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -158,15 +206,17 @@ export class CarFleet {
       this.group.add(mesh);
       return mesh;
     };
-    this.body = make(bodyGeometry(), paint, CAPACITY);
-    this.carbon = make(carbonGeometry(), carbon, CAPACITY);
-    this.helmet = make(new THREE.SphereGeometry(0.135, 16, 12).translate(0.3, 0.7, 0), helmet, CAPACITY);
-    this.tyres = make(tyreGeometry(), [tread, sidewall, sidewall], CAPACITY * 4);
-    this.rims = make(new THREE.CylinderGeometry(0.235, 0.235, WHEEL_WIDTH - 0.05, 24).rotateX(Math.PI / 2), rim, CAPACITY * 4);
-    this.bands = make(compoundBandGeometry(), band, CAPACITY * 4, false);
+    this.body = make(empty, light, CAPACITY);
+    this.trim = make(empty, light, CAPACITY);
+    this.carbon = make(empty, light, CAPACITY);
+    this.helmet = make(empty, light, CAPACITY);
+    this.driver = make(empty, light, CAPACITY);
+    this.tyres = make(empty, light, CAPACITY * 4);
+    this.rims = make(empty, light, CAPACITY * 4);
+    this.bands = make(empty, light, CAPACITY * 4, false);
     this.lights = make(new THREE.BoxGeometry(0.05, 0.08, 0.14).translate(-2.66, 0.46, 0), light, CAPACITY, false);
     this.rings = make(new THREE.RingGeometry(0.86, 1, 48).rotateX(-Math.PI / 2).translate(0, 0.04, 0), ring, CAPACITY, false);
-    for (const mesh of [this.body, this.helmet, this.rings, this.bands]) mesh.setColorAt(0, this.c.set(0xffffff));
+    for (const mesh of [this.body, this.trim, this.helmet, this.rings, this.bands]) mesh.setColorAt(0, this.c.set(0xffffff));
 
     const dashed = new THREE.MeshBasicMaterial({ map: Textures.dashedRing(), transparent: true, depthWrite: false, toneMapped: false });
     this.selection = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), dashed);
@@ -175,11 +225,40 @@ export class CarFleet {
     this.group.add(this.selection);
   }
 
+  setLook(look: Look): void {
+    this.look = look;
+    const parts = this.parts[look] ??= look === 'pixel' ? pixelParts() : realParts();
+    for (const name of ['body', 'trim', 'carbon', 'helmet', 'driver', 'tyres', 'rims', 'bands'] as const) {
+      const part = parts[name], mesh = this[name];
+      mesh.visible = part !== null;
+      if (part) [mesh.geometry, mesh.material] = part;
+    }
+  }
+
+  /** Second colour of the pixel car: white on dark or strong colours, navy on light ones. */
+  private trimColor(hex: string): THREE.Color {
+    let c = this.trimCache.get(hex);
+    if (!c) {
+      const { r, g, b } = this.teamColor(hex);
+      c = new THREE.Color(0.2126 * r + 0.7152 * g + 0.0722 * b > 0.36 ? 0x23264a : 0xffffff);
+      this.trimCache.set(hex, c);
+    }
+    return c;
+  }
+
   private teamColor(hex: string): THREE.Color {
     let c = this.colorCache.get(hex);
     if (!c) { c = new THREE.Color(hex); this.colorCache.set(hex, c); }
     return c;
   }
+
+  /** Enlargement of a car in the top view of the pixel look, so it never gets shorter than MIN_SPRITE. */
+  private gain(car: Car, pixelsPerMetre: number | null): number {
+    return this.look === 'pixel' && pixelsPerMetre ? Math.max(1, MIN_SPRITE / pixelsPerMetre / car.length) : 1;
+  }
+
+  /** Half the drawn length of a car in metres. */
+  halfLength(car: Car, pixelsPerMetre: number | null): number { return car.length * this.gain(car, pixelsPerMetre) / 2; }
 
   /**
    * Places every car: body with pitch/roll/heave from the suspension model, wheels rolling with
@@ -195,13 +274,18 @@ export class CarFleet {
     for (const view of views) {
       const car = view.car;
       if (car.wreckRemoved || n >= CAPACITY) continue;
-      carPose(car, ground, body);
+      carPose(car, ground, body, this.gain(car, pixelsPerMetre));
       this.body.setMatrixAt(n, body);
       this.carbon.setMatrixAt(n, body);
-      this.helmet.setMatrixAt(n, view.isCockpit ? part.makeScale(0, 0, 0) : body);
+      this.trim.setMatrixAt(n, body);
+      part.makeScale(0, 0, 0);
+      this.helmet.setMatrixAt(n, view.isCockpit ? part : body);
+      this.driver.setMatrixAt(n, view.isCockpit ? part : body);
 
       const team = this.teamColor(car.color);
       this.body.setColorAt(n, car.isAlive ? team : this.c.copy(team).multiplyScalar(0.25));
+      const trim = this.trimColor(car.color);
+      this.trim.setColorAt(n, car.isAlive ? trim : this.c.copy(trim).multiplyScalar(0.25));
       this.helmet.setColorAt(n, this.c.set(view.isPlayer ? 0x00d2be : 0xffdd00));
 
       // Wheels roll at road speed; the spin angle is integrated per car.
@@ -243,7 +327,7 @@ export class CarFleet {
       n++;
     }
 
-    for (const [mesh, count] of [[this.body, n], [this.carbon, n], [this.helmet, n], [this.tyres, n * 4], [this.rims, n * 4], [this.bands, n * 4], [this.lights, lit], [this.rings, ringCount]] as const) {
+    for (const [mesh, count] of [[this.body, n], [this.trim, n], [this.carbon, n], [this.helmet, n], [this.driver, n], [this.tyres, n * 4], [this.rims, n * 4], [this.bands, n * 4], [this.lights, lit], [this.rings, ringCount]] as const) {
       mesh.count = count;
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;

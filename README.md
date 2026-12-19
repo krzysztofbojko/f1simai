@@ -116,7 +116,7 @@ CI (`.github/workflows/ci.yml`) przy każdym pushu i pull requeście uruchamia `
 - `src/race/RaceSession.ts` — kwalifikacje, start, wyścig, szachownica i klasyfikacja (czysty moduł, testowany bez workera).
 - `src/ai/` — sieci neuronowe, populacja, linie przejazdu, wyspy, taktyka wyścigowa, statystyki uczenia (`LearningStats.ts`), uwagi do wykresów (`LearningInsights.ts`), nadzorca treningu (`TrainingSupervisor.ts`) i log sesji do pobrania (`LearningLog.ts`).
 - `src/track/`, `src/math/` — geometria, presety, spline i wektory.
-- `src/rendering/three/` — scena Three.js: `SceneRenderer` (scena, światło, pogoda), `TrackMesh`, `CarFleet`, `Cameras`, `Effects`/`Particles`/`Rain`, `Labels`, `Overlays`, `Hud`; `src/rendering/HudCharts.ts` — wykresy telemetrii, `MotionInterpolator.ts` — płynny ruch między snapshotami.
+- `src/rendering/three/` — scena Three.js: `SceneRenderer` (scena, światło, pogoda), `TrackMesh`, `CarFleet`, `Cameras`, `Effects`/`Particles`/`Rain`, `Labels`, `Overlays`, `Hud`; styl pixel art: `PixelArt` (tekstury rysowane kodem), `VoxelCar` (bolid z klocków), `PixelPass` (duże piksele, kontury, paleta); `src/rendering/HudCharts.ts` — wykresy telemetrii, `MotionInterpolator.ts` — płynny ruch między snapshotami.
 - `scripts/` — testy regresyjne (`npm test`), benchmarki i diagnostyka.
 
 ## Dokumentacja
@@ -126,6 +126,8 @@ CI (`.github/workflows/ci.yml`) przy każdym pushu i pull requeście uruchamia `
 - `propozycje/` — propozycje zmian modelu (część wdrożona, patrz PHYSICS.md).
 
 Projekt pierwotnie rozwijano przy użyciu Gemini Antigravity.
+
+Styl grafiki: w sekcji „Widok” lista „Styl grafiki” przełącza wygląd toru i bolidów między „Pixel art” (domyślny) a „Realistyczny”. Zmiana działa od razu, zostaje po odświeżeniu strony i nie wpływa na fizykę ani wyniki.
 
 Widok toru: przyciski +/− lub kółko myszy zmieniają zoom (25–800%). Przeciągnięcie przesuwa widok i wyłącza śledzenie. „Cały tor” dopasowuje trasę do okna. Wybierz zawodnika w tabeli lub kliknij auto, następnie włącz „Śledź zawodnika”; kamera podąża za wybranym autem także po zmianie generacji. Bez wcześniejszego wyboru przycisk wybiera aktualnego lidera. Kamera „Kokpit” pokazuje widok z oczu wybranego kierowcy (kołysze się razem z nadwoziem; kółko myszy zmienia pole widzenia 55–100°) z analogową deską rozdzielczą: obrotomierz z biegiem i światłami zmiany biegów, prędkościomierz, paliwo, bateria ERS, temperatury opon i hamulców (wskazówka biała: przód, pomarańczowa: tył) oraz kontrolki blokady kół, żółtej flagi, alei serwisowej i rezerwy paliwa.
 

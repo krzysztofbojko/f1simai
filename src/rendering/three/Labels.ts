@@ -67,30 +67,34 @@ export class Labels {
   private readonly badge: Slot;
   private readonly pending: Pending[] = [];
   private readonly placed: number[] = [];
+  private readonly carBoxes: number[] = [];
   private readonly p = new THREE.Vector2();
 
   constructor(private readonly layer: HTMLElement) {
     this.badge = new Slot(layer);
   }
 
-  private overlaps(x: number, y: number, w: number, h: number): boolean {
-    const a = this.placed;
-    for (let i = 0; i < a.length; i += 4) {
-      if (x < a[i] + a[i + 2] && x + w > a[i] && y < a[i + 1] + a[i + 3] && y + h > a[i + 1]) return true;
+  private overlaps(x: number, y: number, w: number, h: number, boxes = this.placed): boolean {
+    for (let i = 0; i < boxes.length; i += 4) {
+      if (x < boxes[i] + boxes[i + 2] && x + w > boxes[i] && y < boxes[i + 1] + boxes[i + 3] && y + h > boxes[i + 1]) return true;
     }
     return false;
   }
 
-  update(rig: CameraRig, views: CarView[], showSpeed: boolean, statics: StaticLabel[], drawBadge: Point2 | null): void {
+  /** `carHalf`: half the drawn length of a car in CSS pixels; ordinary badges then keep off the cars. 0 = no check. */
+  update(rig: CameraRig, views: CarView[], showSpeed: boolean, statics: StaticLabel[], drawBadge: Point2 | null, carHalf = 0): void {
     this.pending.length = 0;
     this.placed.length = 0;
+    this.carBoxes.length = 0;
     const ppm = rig.pixelsPerMetre;
-    const lift = ppm ? Math.max(24, 0.9 * ppm + 16) : 30;
+    const lift = ppm ? Math.max(24, 0.9 * ppm + 16, carHalf + 4) : 30;
     for (const view of views) {
       const car = view.car;
       const pitInfo = car.isPitting || car.pitShowTimer > 0;
-      if (car.wreckRemoved || view.isCockpit || (!showSpeed && car.isAlive && !pitInfo)) continue;
+      if (car.wreckRemoved || view.isCockpit) continue;
       if (!rig.worldToScreen(car.pos.x, car.pos.y, 1.2, this.p)) continue;
+      if (carHalf) this.carBoxes.push(this.p.x - carHalf, this.p.y - carHalf, carHalf * 2, carHalf * 2);
+      if (!showSpeed && car.isAlive && !pitInfo) continue;
       const { text, kind } = labelText(view);
       const strong = view.isLeader || view.isPlayer || view.isSelected || pitInfo;
       const font = strong ? 10 : 9;
@@ -105,7 +109,7 @@ export class Labels {
     for (const pass of [true, false]) {
       for (const item of this.pending) {
         if (item.priority !== pass) continue;
-        if (!pass && this.overlaps(item.x - 2, item.y - 2, item.w + 4, item.h + 4)) continue;
+        if (!pass && (this.overlaps(item.x - 2, item.y - 2, item.w + 4, item.h + 4) || this.overlaps(item.x, item.y, item.w, item.h, this.carBoxes))) continue;
         this.placed.push(item.x - 2, item.y - 2, item.w + 4, item.h + 4);
         if (!this.cars[used]) this.cars[used] = new Slot(this.layer);
         this.cars[used++].show(item.text, `car-label ${item.kind}`, item.x, item.y, item.view.car.color);

@@ -4,6 +4,7 @@ import { Vector2 } from '../../math/Vector2';
 import { DynamicRibbon, Point2 } from './Geometry';
 import type { RacingLine } from '../../track/RacingLine';
 import type { Track } from '../../track/Track';
+import type { Look } from './PixelArt';
 
 const LINE_HEIGHT = 0.03;
 const MAX_RAYS = 64;
@@ -40,6 +41,7 @@ export class Overlays {
 
   private readonly rays: THREE.LineSegments;
   private readonly hits: THREE.Points;
+  private readonly hitDots = new THREE.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true, toneMapped: false, depthTest: false });
   private readonly rayPos = new Float32Array(MAX_RAYS * 2 * 3);
   private readonly rayCol = new Float32Array(MAX_RAYS * 2 * 3);
   private readonly hitPos = new Float32Array(MAX_RAYS * 3);
@@ -74,7 +76,7 @@ export class Overlays {
     const hitGeo = new THREE.BufferGeometry();
     hitGeo.setAttribute('position', new THREE.BufferAttribute(this.hitPos, 3).setUsage(THREE.DynamicDrawUsage));
     hitGeo.setAttribute('color', new THREE.BufferAttribute(this.hitCol, 3).setUsage(THREE.DynamicDrawUsage));
-    this.hits = new THREE.Points(hitGeo, new THREE.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true, toneMapped: false, depthTest: false }));
+    this.hits = new THREE.Points(hitGeo, this.hitDots);
     for (const o of [this.rays, this.hits]) { o.frustumCulled = false; o.renderOrder = 10; }
 
     this.drawGroup.add(
@@ -88,6 +90,14 @@ export class Overlays {
     for (const o of this.drawGroup.children) o.frustumCulled = false;
 
     this.group.add(this.plannedGroup, this.lineGroup, this.rays, this.hits, this.drawGroup);
+  }
+
+  private look: Look = 'real';
+
+  /** Dot sizes are in pixels of the rendered picture, which are larger in the pixel look. */
+  setLook(look: Look): void {
+    this.look = look;
+    this.hitDots.size = look === 'pixel' ? 2 : 6;
   }
 
   /** The precomputed racing line the drivers aim for, from orange (slow) to blue (fast) by the speed it allows. */
@@ -131,14 +141,22 @@ export class Overlays {
     this.apexes.instanceMatrix.needsUpdate = true;
   }
 
-  /** Sensor rays of one car, red when short and green when long (as in the 2D view). */
-  setSensors(car: Car | null): void {
+  /**
+   * Sensor rays of one car, red when short and green when long (as in the 2D view). In the pixel
+   * look they start `clearance` metres from its centre, so the thick lines do not cover the car.
+   */
+  setSensors(car: Car | null, clearance = 0): void {
     const n = car ? Math.min(MAX_RAYS, car.rayHits.length) : 0;
     for (let i = 0; i < n; i++) {
       // From the hit distance: on the main thread only the hits are synced from the worker.
       const hit = car!.rayHits[i], ratio = Math.min(1, hit.dist / Car.RAY_MAX_DIST);
       const r = 1 - ratio, g = ratio, b = 0.27;
-      this.rayPos.set([car!.pos.x, 0.5, car!.pos.y, hit.point.x, 0.1, hit.point.y], i * 6);
+      let sx = car!.pos.x, sy = 0.5, sz = car!.pos.y;
+      if (this.look === 'pixel') {
+        const dx = hit.point.x - sx, dz = hit.point.y - sz, t = Math.min(1, clearance / (Math.hypot(dx, dz) || 1));
+        sx += dx * t; sz += dz * t; sy = 0.1;
+      }
+      this.rayPos.set([sx, sy, sz, hit.point.x, 0.1, hit.point.y], i * 6);
       this.rayCol.set([r, g, b, r, g, b], i * 6);
       this.hitPos.set([hit.point.x, 0.1, hit.point.y], i * 3);
       this.hitCol.set([r, g, b], i * 3);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Car } from '../../physics/Car';
 import type { WeatherState } from '../../physics/Weather';
 import { ParticleSystem } from './Particles';
+import type { Look } from './PixelArt';
 
 /** Rear wheel contact points in the car frame (m): x behind the CoG, ±z to the sides. */
 const REAR_X = -1.98, REAR_Z = 0.77;
@@ -128,6 +129,8 @@ export class Effects {
   constructor() {
     this.group.add(this.skids.group, this.smoke.points, this.sparks.points);
   }
+
+  setLook(look: Look): void { this.smoke.setLook(look); this.sparks.setLook(look); }
 
   clear(): void { this.skids.clear(); this.smoke.clear(); this.sparks.clear(); }
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Textures } from './Textures';
+import { Look, PixelArt } from './PixelArt';
 
 const vertexShader = /* glsl */`
   attribute float aSize;
@@ -19,15 +20,21 @@ const vertexShader = /* glsl */`
 
 const fragmentShader = /* glsl */`
   uniform sampler2D uMap;
+  uniform bool uSteps;
   varying vec4 vColor;
   void main() {
     float a = vColor.a * texture2D(uMap, gl_PointCoord).a;
+    // Pixel look: the block fades in a few visible steps.
+    if (uSteps) a = floor(a * 6.0 + 0.5) / 6.0;
     if (a < 0.004) discard;
     gl_FragColor = vec4(vColor.rgb, a);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
+
+/** Sprites shared by every particle system. */
+const SOFT_DOT = Textures.softDot(), PUFF = PixelArt.puff();
 
 export interface EmitOptions {
   x: number; y: number; z: number;
@@ -82,12 +89,17 @@ export class ParticleSystem {
     geometry.setAttribute('aColor', new THREE.BufferAttribute(this.color, 4).setUsage(THREE.DynamicDrawUsage));
     geometry.setDrawRange(0, 0);
     this.material = new THREE.ShaderMaterial({
-      uniforms: { uMap: { value: Textures.softDot() }, uScale: { value: 1 }, uPerspective: { value: 0 } },
+      uniforms: { uMap: { value: SOFT_DOT }, uSteps: { value: false }, uScale: { value: 1 }, uPerspective: { value: 0 } },
       vertexShader, fragmentShader,
       transparent: true, depthWrite: false, blending,
     });
     this.points = new THREE.Points(geometry, this.material);
     this.points.frustumCulled = false;
+  }
+
+  setLook(look: Look): void {
+    this.material.uniforms.uMap.value = look === 'pixel' ? PUFF : SOFT_DOT;
+    this.material.uniforms.uSteps.value = look === 'pixel';
   }
 
   emit(o: EmitOptions): void {

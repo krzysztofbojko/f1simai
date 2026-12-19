@@ -30,7 +30,11 @@ export function stripGeometry(inner: Point2[], outer: Point2[], height: number, 
   const index: number[] = [];
   for (let r = 0; r < rows - 1; r++) {
     const a = r * 2, b = a + 1, c = a + 2, d = a + 3;
-    index.push(a, c, b, b, c, d);
+    // Wound to face up whichever side the outer edge is on: a strip seen from its back is lit from below.
+    const i = r % n, j = (r + 1) % n;
+    const up = (outer[i].x - inner[i].x) * (inner[j].y - inner[i].y) - (outer[i].y - inner[i].y) * (inner[j].x - inner[i].x) < 0;
+    if (up) index.push(a, b, c, b, d, c);
+    else index.push(a, c, b, b, c, d);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
