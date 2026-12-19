@@ -98,6 +98,8 @@ Skróty stanu `bench:step` (60 s, ziarna 145 / 456 / 789):
 | nasza gałąź przed połączeniem | 120 Hz | `79ea828d4751ffdd` | `957ef132e556e0e6` | `a00c5e2b23b3fbd2` |
 | wynik połączenia (`test-setup-hashes.mjs`) | 120 Hz | `a46b3bd0f38614be` | `23f99bc571533927` | `5b3843ac42677745` |
 
+Skróty w tabeli dotyczą Windows x64. Na Linuksie x64 wynik połączenia przy 120 Hz to `c4d045b0033a405c`, `04b632fde2cf68ac`, `514d0fffc6c6ac60`. Fizyka i kod są te same: `Math.pow` i `**` korzystają z biblioteki matematycznej systemu i czasem różnią się na ostatnim bicie, a symulacja tę różnicę wzmacnia. Z jednakową funkcją potęgowania oba systemy dały w próbie identyczne skróty. `test-setup-hashes.mjs` ma stałe dla obu systemów; na innych (np. macOS arm64) sprawdza tylko, czy brak setupu i jawny setup domyślny dają ten sam wynik. Skróty porównuj więc zawsze w obrębie jednego systemu.
+
 Przy 60 Hz wynik połączenia jest bit w bit taki sam jak sam PR, więc dla domyślnego setupu zmiana fizyki pochodzi tylko z PR.
 
 Poprawki znalezione przy łączeniu:
