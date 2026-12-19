@@ -783,6 +783,53 @@ export class Car {
   /** The setup applied to this car (the default one until `applySetup` is called). */
   get setup(): Readonly<CarSetup> { return this.appliedSetup; }
   private brakeBias = Car.BRAKE_BIAS;
+  /** Planner's floor tables of a car with non-default ride heights (`buildFloorPlan`); null = the calibrated heights. */
+  private floorPlan: { corner: Float64Array; brake: Float64Array } | null = null;
+  private static readonly FLOOR_PLAN_STEP = 2.5; // m/s between table entries
+  /**
+   * The downforce the planner may count on at an airspeed, relative to the calibrated ride heights:
+   * exactly 1 for those. A nose set low chokes the floor at speed, most of all when braking dips it.
+   */
+  floorPlanFactor(airSpeed: number, braking: boolean): number {
+    if (!this.floorPlan) return 1;
+    const table = braking ? this.floorPlan.brake : this.floorPlan.corner;
+    const at = Math.max(0, Math.min(table.length - 1, airSpeed / Car.FLOOR_PLAN_STEP)), i = Math.min(table.length - 2, Math.floor(at));
+    return table[i] + (table[i + 1] - table[i]) * (at - i);
+  }
+  /** Highest pedal of the expert in a straight line: less when the setup sends the front axle more than its calibrated share. */
+  get trailBrakePedal(): number { return Car.TRAIL_BRAKE_PEDAL * Math.min(1, Car.BRAKE_BIAS / this.brakeBias); }
+  /** Total downforce coefficient at steady speed `v` on the springs, under the planned braking or none. */
+  private steadyDownforce(front: number, rear: number, v: number, braking: boolean): number {
+    const q = 0.5 * Car.AIR_DENSITY_REF * v * v, body = this.downforceCoeff - this.wingDownforceFront - this.wingDownforceRear;
+    const mu = this.baseTireGrip * Car.PLAN_BRAKE_GRIP, mass = Car.BASE_DRY_MASS;
+    const decel = braking ? mu * (Car.GRAVITY + q * Car.BASE_DOWNFORCE_COEFF * Car.PLAN_AERO_SHARE / mass) : 0;
+    const dive = mass * Car.SPRUNG_MASS_SHARE * decel * this.cogHeight * (1 - Car.ANTI_DIVE) / this.wheelbase;
+    // Settles the heights for a given flow state, then checks them against the stall thresholds of the step.
+    const settle = (stall: number) => {
+      let f = front, r = rear, lift = 1;
+      for (let i = 0; i < 24; i++) {
+        lift = Car.rideHeightLift(f, r, 1 - Car.PORPOISING_STALL_LOSS * stall);
+        const down = q * body * lift, axle = down * Car.aeroBalance(f, r);
+        const nf = Math.max(0, front - (axle + q * this.wingDownforceFront + dive) / Car.AXLE_STIFFNESS_FRONT);
+        const nr = Math.max(0, rear - (down - axle + q * this.wingDownforceRear - dive) / Car.AXLE_STIFFNESS_REAR);
+        f += (nf - f) * 0.5; r += (nr - r) * 0.5;
+      }
+      return { f, r, lift };
+    };
+    const attached = settle(0), stalled = settle(1);
+    // A stalled floor stays stalled until it has risen well clear: a car braking from speed keeps it.
+    const chokes = attached.f < 0.008 || attached.r < 0.015 || (braking && (stalled.f < 0.012 || stalled.r < 0.019));
+    return body * (chokes ? stalled.lift : attached.lift) + this.wingDownforceFront + this.wingDownforceRear;
+  }
+  private buildFloorPlan(): void {
+    const front = this.staticRideHeightFront, rear = this.staticRideHeightRear;
+    if (front === Car.FRH_STATIC && rear === Car.RRH_STATIC) { this.floorPlan = null; return; }
+    const table = (braking: boolean) => Float64Array.from({ length: Math.ceil(110 / Car.FLOOR_PLAN_STEP) + 1 }, (_, i) => {
+      const v = i * Car.FLOOR_PLAN_STEP;
+      return this.steadyDownforce(front, rear, v, braking) / this.steadyDownforce(Car.FRH_STATIC, Car.RRH_STATIC, v, braking);
+    });
+    this.floorPlan = { corner: table(false), brake: table(true) };
+  }
   /**
    * Applies a setup: invalid or out-of-range settings are clamped (see `clampSetup`), the
    * coefficients are recomputed from the calibrated baseline, so applying twice never compounds
@@ -810,6 +857,7 @@ export class Car {
     this.floorHeightRear = Math.max(0, rear - (this.staticRideHeightRear - this.floorHeightRear));
     this.staticRideHeightFront = front;
     this.staticRideHeightRear = rear;
+    this.buildFloorPlan();
     return true;
   }
   /** Air density at the calibrated reference weather (25 deg C, sea level), kg/m^3. */
@@ -820,6 +868,8 @@ export class Car {
    */
   get airDensity(): number { return Car.AIR_DENSITY_REF * (273.15 + Car.TYRE_AMBIENT) / (273.15 + Car.config.weather.airTemp); }
   public downforceCoeff: number = Car.BASE_DOWNFORCE_COEFF; // Cl * A [m^2]; see `applySetup`
+  /** Share of the downforce a damaged car keeps (wings and floor); the physics and the planner use the same. */
+  static downforceDamage(damage: number): number { return 1 - 0.35 * damage; }
   public readonly baseTireGrip: number = 1.85; // Peak friction coefficient mu
 
   // Organic Performance Variations
@@ -860,6 +910,12 @@ export class Car {
   public rollAngle: number = 0;      // Body roll into outside tires in radians
   private frontLateralInUse = 0;     // N of lateral tyre force used last step (brake reserve)
   private rearLateralInUse = 0;
+  /**
+   * The last step's tyre forces for diagnostics and tests; the physics never reads it back.
+   * Fx is along the wheel (the front one is steered), Fy across it from the slip-angle model; the
+   * kinematic response has one lateral force for the whole car, bounded by `lateralLimit`.
+   */
+  public readonly lastAxleForces = { frontFx: 0, frontFy: 0, rearFx: 0, rearFy: 0, frontLimit: 0, rearLimit: 0, kinematicLateral: 0, lateralLimit: 0, dynamicWeight: 0 };
   public wheelAngle: number = 0;     // Actual road-wheel angle (rad), lagging the steering command
   private steeringHands = 0;         // First stage of the steering lag (rad of road-wheel angle)
   public weightFrontRatio: number = 0.46; // Dynamic front weight distribution
@@ -1122,6 +1178,9 @@ export class Car {
     this.rayDistances = new Array(this.rayAngles.length).fill(1);
     this.rayWallDistances = new Array(this.rayAngles.length).fill(1);
     this.rayCars = new Array(this.rayAngles.length).fill(null);
+    // A new car gets the tyres for the conditions, as a reset does: a field created on a wet track
+    // (another circuit or field size in the rain) does not start on slicks.
+    this.tyreCompound = weatherCompound(Car.config.weather.wetness, 'medium');
     this.rollLapPerformanceVariation();
   }
 
@@ -1665,7 +1724,7 @@ export class Car {
       && Math.abs(this.lateralG) < Car.ACTIVE_AERO_MAX_LATERAL_G && this.wetness < Car.ACTIVE_AERO_MAX_WETNESS && !this.isPitting;
     const wingTime = wingsOpen ? Car.ACTIVE_AERO_OPEN : Car.ACTIVE_AERO_CLOSE;
     this.activeAero += ((wingsOpen ? 1 : 0) - this.activeAero) * (1 - Math.exp(-dt / wingTime));
-    let downforceMag = 0.5 * this.airDensity * (this.downforceCoeff - this.wingDownforceFront - this.wingDownforceRear) * (1 - Car.ACTIVE_AERO_DOWNFORCE_CUT * this.activeAero) * (1 - 0.35 * this.damage) * (airSpeed * airSpeed) * (1 - crosswindLoss);
+    let downforceMag = 0.5 * this.airDensity * (this.downforceCoeff - this.wingDownforceFront - this.wingDownforceRear) * (1 - Car.ACTIVE_AERO_DOWNFORCE_CUT * this.activeAero) * Car.downforceDamage(this.damage) * (airSpeed * airSpeed) * (1 - crosswindLoss);
     // The floor works at the height its airflow sees; the body then moves under that load. Its
     // flow stalls and reattaches with hysteresis, which can set up porpoising near the stall height.
     const low = this.floorStall > 0.5
@@ -1681,7 +1740,7 @@ export class Car {
     // A crosswind stalls the front wing first: 60% of its loss comes off the front axle.
     const crosswindFrontShift = crosswindLoss > 0 ? 0.14 * downforceMag * crosswindLoss / (1 - crosswindLoss) : 0;
     const aeroFront = downforceMag * Car.aeroBalance(this.floorHeightFront, this.floorHeightRear) - 0.14 * wakeLostDownforce - crosswindFrontShift;
-    const wingAir = 0.5 * this.airDensity * (1 - Car.ACTIVE_AERO_DOWNFORCE_CUT * this.activeAero) * (1 - 0.35 * this.damage) * (airSpeed * airSpeed);
+    const wingAir = 0.5 * this.airDensity * (1 - Car.ACTIVE_AERO_DOWNFORCE_CUT * this.activeAero) * Car.downforceDamage(this.damage) * (airSpeed * airSpeed);
     const frontLoss = 0.60 / Car.AERO_BALANCE, rearLoss = 0.40 / (1 - Car.AERO_BALANCE), wakeLoss = 1 - this.wakeDownforce;
     const wingFront = wingAir * this.wingDownforceFront * Math.max(0, 1 - frontLoss * crosswindLoss) * Math.max(0, 1 - frontLoss * wakeLoss);
     const wingRear = wingAir * this.wingDownforceRear * Math.max(0, 1 - rearLoss * crosswindLoss) * Math.max(0, 1 - rearLoss * wakeLoss);
@@ -1844,16 +1903,22 @@ export class Car {
     const yawPrevious = this.angularVelocity;
     const requestedYaw = this.angularVelocity + (targetYaw - this.angularVelocity) * (1 - Math.exp(-dt / 0.05));
     const turnForce = currentMass * nextForwardSpeed * requestedYaw;
-    // Turning and slide correction act in the SAME axis and must be summed algebraically.
-    const slideForce = -currentMass * lateralSpeed * Math.min(12, 1 / dt);
-    const requestedLateral = turnForce + slideForce;
-    const kinematicLateral = Math.max(-lateralLimit, Math.min(lateralLimit, requestedLateral));
     const yawLimit = Math.abs(nextForwardSpeed) > 0.001 ? lateralLimit / (currentMass * Math.abs(nextForwardSpeed)) : 0;
     const kinematicYaw = Math.max(-yawLimit, Math.min(yawLimit, requestedYaw));
+    const toRear = this.wheelbase * 0.46, toFront = this.wheelbase - toRear; // CoG to axles
+    // Turning and slide correction act in the SAME axis and must be summed algebraically. The
+    // kinematic single track rolls both axles without slip, so the centre of gravity drifts towards
+    // the inside at toRear·yaw (the body slip angle atan(toRear/L·tanδ)); the correction damps the
+    // slide about that drift. Damping the CoG's own lateral speed to zero would leave both axles at
+    // about 0.46·δ of slip, which the slip-angle model below reads as a saturated, sliding car.
+    const slideForce = -currentMass * (lateralSpeed - toRear * kinematicYaw) * Math.min(12, 1 / dt);
+    const requestedLateral = turnForce + slideForce;
+    const kinematicLateral = Math.max(-lateralLimit, Math.min(lateralLimit, requestedLateral));
 
     // Dynamic single-track model: slip angles -> saturating axle forces -> yaw
     // torque on a rigid body with yaw inertia. Below ~10 m/s slip angles become
-    // ill-conditioned, so the kinematic response above takes over smoothly.
+    // ill-conditioned, so the kinematic response above takes over smoothly: the forces, the yaw,
+    // the slip flags, the force in use and the slip heating are all blended by the same weight.
     const dynamicWeight = nextForwardSpeed > 0 ? Math.max(0, Math.min(1, (nextForwardSpeed - Car.DYNAMIC_FROM) / Car.DYNAMIC_FROM)) : 0;
     let lateralForce = kinematicLateral;
     let slipRatio = Math.abs(requestedLateral) > 0 ? Math.max(0, 1 - lateralLimit / Math.abs(requestedLateral)) : 0;
@@ -1862,14 +1927,17 @@ export class Car {
     let frontSlipPower = 0, rearSlipPower = 0;
     let steeredFrontDrag = 0; // body-frame longitudinal part of the steered front tyre's forces, beyond frontFx
     this.angularVelocity = kinematicYaw;
-    if (dynamicWeight > 0) {
-      const toRear = this.wheelbase * 0.46, toFront = this.wheelbase - toRear; // CoG to axles
-      const u = Math.max(1, nextForwardSpeed);
-      const wheelAngle = this.wheelAngle;
-      // The carcass deforms over the relaxation length: exact first-order lag for a target held over the step.
-      const relax = 1 - Math.exp(-dt * Math.max(3, u) / Car.TYRE_RELAXATION_LENGTH);
+    const u = Math.max(1, nextForwardSpeed);
+    const wheelAngle = this.wheelAngle;
+    // The carcass deforms over the relaxation length: exact first-order lag for a target held over the step.
+    // The slip angles follow the motion at any forward speed, so the dynamic model blends in from the
+    // tyres' actual state (about zero in kinematic cornering) rather than from a reset.
+    const relax = 1 - Math.exp(-dt * Math.max(3, u) / Car.TYRE_RELAXATION_LENGTH);
+    if (nextForwardSpeed > 0) {
       this.slipAngleFront += (wheelAngle - Math.atan2(lateralSpeed + toFront * yawPrevious, u) - this.slipAngleFront) * relax;
       this.slipAngleRear += (-Math.atan2(lateralSpeed - toRear * yawPrevious, u) - this.slipAngleRear) * relax;
+    } else this.slipAngleFront = this.slipAngleRear = 0; // reversing or at rest: no rolling slip to carry over
+    if (dynamicWeight > 0) {
       const alphaFront = this.slipAngleFront, alphaRear = this.slipAngleRear;
       const axleForce = (alpha: number, load: number, limit: number) => {
         if (limit <= 1) return 0;
@@ -1896,8 +1964,9 @@ export class Car {
       const diffDamping = diffForce * halfTrack * 2 * halfTrack / (u * Car.DIFF_SLIP) * diffSech * diffSech;
       const yawAcceleration = (toFront * frontBodyLateral - toRear * rearForce - Car.SIDE_FORCE_LEVER * sideForce + surfaceYawMoment + diffYawMoment) / yawInertia;
       dynamicFrontForce = frontForce; dynamicRearForce = rearForce;
-      frontSlipPower = Car.TYRE_LAT_HEAT * Math.abs(frontForce * u * Math.tan(alphaFront));
-      rearSlipPower = Car.TYRE_LAT_HEAT * Math.abs(rearForce * u * Math.tan(alphaRear));
+      // Lateral sliding work heats the tread; the kinematic share of the response rolls without slip.
+      frontSlipPower = Car.TYRE_LAT_HEAT * Math.abs(frontForce * u * Math.tan(alphaFront)) * dynamicWeight;
+      rearSlipPower = Car.TYRE_LAT_HEAT * Math.abs(rearForce * u * Math.tan(alphaRear)) * dynamicWeight;
       // The tyres damp the yaw rate (a faster yaw turns the slip angles against it). That damping is
       // stiff at speed, so it is taken implicitly (linearised backward Euler): the yaw response then
       // barely depends on the step.
@@ -1914,14 +1983,22 @@ export class Car {
       this.angularVelocity = kinematicYaw * (1 - dynamicWeight) + dynamicYaw * dynamicWeight;
       const demand = (alpha: number, load: number, limit: number) => limit > 1 ? Math.max(0, 1 - limit / Math.max(1e-6, Car.CORNERING_STIFFNESS * load * Math.abs(alpha))) : 0;
       const dynFront = demand(alphaFront, frontLoad, frontLateral * Car.FRONT_GRIP_BIAS), dynRear = demand(alphaRear, rearLoad, rearLateral);
-      // Slip is only meaningful from the slip-angle model; the kinematic request mixes in slide damping.
-      frontSlip = dynFront; rearSlip = dynRear;
+      // The kinematic demand (request beyond the axles' limit) and the slip-angle one, by the blend weight.
+      frontSlip = slipRatio * (1 - dynamicWeight) + dynFront * dynamicWeight;
+      rearSlip = slipRatio * (1 - dynamicWeight) + dynRear * dynamicWeight;
       slipRatio = Math.max(frontSlip, rearSlip);
-    } else this.slipAngleFront = this.slipAngleRear = 0; // the kinematic model has no slip angles to carry over
-    // The front's lateral grip is FRONT_GRIP_BIAS of its friction circle (an ellipse): its force in
-    // use is kept as the share of that ellipse, so the brake and lock budgets see a saturated front as saturated.
-    if (dynamicWeight > 0) { this.frontLateralInUse = Math.abs(dynamicFrontForce) / Car.FRONT_GRIP_BIAS; this.rearLateralInUse = Math.abs(dynamicRearForce); }
-    else { const share = frontLoad / Math.max(1, frontLoad + rearLoad); this.frontLateralInUse = Math.abs(lateralForce) * share; this.rearLateralInUse = Math.abs(lateralForce) * (1 - share); }
+    }
+    // The kinematic response splits its lateral force by axle load. The front's lateral grip in the
+    // slip-angle model is FRONT_GRIP_BIAS of its friction circle (an ellipse): its force in use is kept
+    // as the share of that ellipse, so the brake and lock budgets see a saturated front as saturated.
+    const loadShare = frontLoad / Math.max(1, frontLoad + rearLoad);
+    const kinematicWeight = 1 - dynamicWeight;
+    this.frontLateralInUse = Math.abs(kinematicLateral) * loadShare * kinematicWeight + Math.abs(dynamicFrontForce) / Car.FRONT_GRIP_BIAS * dynamicWeight;
+    this.rearLateralInUse = Math.abs(kinematicLateral) * (1 - loadShare) * kinematicWeight + Math.abs(dynamicRearForce) * dynamicWeight;
+    const forces = this.lastAxleForces;
+    forces.frontFx = frontFx; forces.frontFy = dynamicFrontForce; forces.rearFx = rearFx; forces.rearFy = dynamicRearForce;
+    forces.frontLimit = frontLimit; forces.rearLimit = rearLimit;
+    forces.kinematicLateral = kinematicLateral; forces.lateralLimit = lateralLimit; forces.dynamicWeight = dynamicWeight;
     // Longitudinal creep heats the driven / braked axles too. A locked axle slides at the full road
     // speed: its braking work, which the discs no longer take, goes into the tread and the road.
     const lockHeat = (locked: boolean, fx: number) => locked ? Car.LOCKED_TYRE_HEAT * Math.abs(fx) * speedMag : 0;

@@ -77,10 +77,11 @@ self.onmessage = (e: MessageEvent) => {
     case 'SETUP': {
       const setup = data as IslandSetup;
       track = deserializeTrack(setup.track);
-      population = Population.create(track, { rayCount: setup.rayCount, topology: setup.topology,
-        driverPressure: setup.driverPressure, mutationRate: setup.mutationRate, startingFuelKg: setup.startingFuelKg, carCount: setup.carCount, carSetups: setup.carSetups });
+      // The weather first: new cars choose their tyres for it.
       Car.config.stressLapShare = clampStressShare(setup.stressLapShare);
       weather.reset(isWeatherScenario(setup.weatherScenario) ? setup.weatherScenario : 'sunny', setup.weatherSeed);
+      population = Population.create(track, { rayCount: setup.rayCount, topology: setup.topology,
+        driverPressure: setup.driverPressure, mutationRate: setup.mutationRate, startingFuelKg: setup.startingFuelKg, carCount: setup.carCount, carSetups: setup.carSetups });
       population.setConditions(weather.conditions);
       // Start from the main field's best models; the island's own seeds diverge from there.
       mergeBetterDrivers(population, setup.drivers, Infinity);
@@ -96,7 +97,7 @@ self.onmessage = (e: MessageEvent) => {
       population.setCarSetups(data.carSetups);
       Car.config.stressLapShare = clampStressShare(data.stressLapShare);
       if (isWeatherScenario(data.weatherScenario) && data.weatherScenario !== weather.scenario) {
-        weather.reset(data.weatherScenario, (Math.random() * 0x7fffffff) | 0);
+        weather.changeForecast(data.weatherScenario, (Math.random() * 0x7fffffff) | 0);
         population.setConditions(weather.conditions);
       }
       break;

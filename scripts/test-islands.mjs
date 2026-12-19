@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 const output = await mkdtemp(join(tmpdir(), 'f1-islands-'));
 try {
   await build({ configFile: false, logLevel: 'silent', build: { outDir: output, emptyOutDir: true, minify: false,
-    lib: { entry: { islands: resolve('src/ai/Islands.ts'), population: resolve('src/ai/Population.ts'), presets: resolve('src/track/Presets.ts'), vector: resolve('src/math/Vector2.ts') }, formats: ['es'], fileName: (_, name) => name + '.mjs' } } });
+    lib: { entry: { islands: resolve('src/ai/Islands.ts'), population: resolve('src/ai/Population.ts'), presets: resolve('src/track/Presets.ts'), vector: resolve('src/math/Vector2.ts'), worker: resolve('src/workers/island.worker.ts'), car: resolve('src/physics/Car.ts') }, formats: ['es'], fileName: (_, name) => name + '.mjs' } } });
   const { serializeTrack, deserializeTrack, exportDriver, applyDriverModel, mergeBetterDrivers } = await import(pathToFileURL(join(output, 'islands.mjs')));
   const { Population } = await import(pathToFileURL(join(output, 'population.mjs')));
   const { Presets } = await import(pathToFileURL(join(output, 'presets.mjs')));
@@ -70,7 +70,33 @@ try {
   mergeBetterDrivers(island, main.cars.map((_, i) => exportDriver(main, i)));
   for (let step = 0; step < 600; step++) island.update(1 / 60, copy);
   assert.ok(island.cars.every(car => Number.isFinite(car.pos.x) && Number.isFinite(car.speed)));
-  console.log('Island regressions passed (track transfer, faster-lap migration, pressure/input guards, live state, continued training).');
+
+  // 5. The island worker sets its weather before it builds the field: cars start on tyres for the rain,
+  // and a new forecast changes the weather gradually instead of restarting it.
+  const { Car } = await import(pathToFileURL(join(output, 'car.mjs')));
+  globalThis.self = { postMessage() {} };
+  await import(pathToFileURL(join(output, 'worker.mjs')));
+  const create = Population.create;
+  let field = null;
+  Population.create = (...args) => field = create.apply(Population, args);
+  try {
+    const send = data => globalThis.self.onmessage({ data });
+    const config = { driverPressure: 0, mutationRate: 0.02, startingFuelKg: 60, stressLapShare: 0, carSetups: {} };
+    const setup = weatherScenario => send({ type: 'SETUP', version: 1, track: serializeTrack(track), rayCount: 25, topology: 'Standard', drivers: [], carCount: 3, weatherScenario, weatherSeed: 5, ...config });
+    const dry = ['soft', 'medium', 'hard'];
+    setup('storm');
+    assert.ok(Car.config.weather.wetness > 0.5, 'a storm starts on a wet track');
+    assert.ok(field.cars.length === 3 && field.cars.every(car => !dry.includes(car.tyreCompound)), `island cars start a storm on ${field.cars.map(car => car.tyreCompound)}`);
+    setup('sunny');
+    assert.ok(field.cars.every(car => dry.includes(car.tyreCompound)), 'a dry island after a wet one is back on slicks');
+    send({ type: 'CONFIG', weatherScenario: 'storm', ...config });
+    assert.ok(Car.config.weather.wetness < 0.05, 'a new forecast does not soak the track at once');
+    setup('storm');
+    const wet = Car.config.weather.wetness;
+    send({ type: 'CONFIG', weatherScenario: 'sunny', ...config });
+    assert.equal(Car.config.weather.wetness, wet, 'a new forecast does not dry the track at once');
+  } finally { Population.create = create; delete globalThis.self; }
+  console.log('Island regressions passed (weather before the field, gradual forecast, track transfer, faster-lap migration, pressure/input guards, live state, continued training).');
 } finally {
   await rm(output, { recursive: true, force: true });
 }

@@ -38,12 +38,12 @@ async function load(hz) {
     outDir: output, emptyOutDir: true, minify: false,
     lib: { entry: {
       config: resolve('src/physics/SimConfig.ts'), car: resolve('src/physics/Car.ts'), net: resolve('src/ai/NeuralNetwork.ts'),
-      distill: resolve('src/ai/Distill.ts'), profiles: resolve('src/workers/ComputeProfiles.ts'), presets: resolve('src/track/Presets.ts'),
+      distill: resolve('src/ai/Distill.ts'), profiles: resolve('src/workers/ComputeProfiles.ts'), presets: resolve('src/track/Presets.ts'), weather: resolve('src/physics/Weather.ts'),
     }, formats: ['es'], fileName: (_, name) => name + '.mjs' },
   } });
   const get = async name => import(pathToFileURL(join(output, name + '.mjs')));
-  const [config, car, net, distill, profiles, presets] = await Promise.all(['config', 'car', 'net', 'distill', 'profiles', 'presets'].map(get));
-  return { hz, ...config, ...car, ...net, ...distill, ...profiles, ...presets };
+  const [config, car, net, distill, profiles, presets, weather] = await Promise.all(['config', 'car', 'net', 'distill', 'profiles', 'presets', 'weather'].map(get));
+  return { hz, ...config, ...car, ...net, ...distill, ...profiles, ...presets, ...weather };
 }
 
 try {
@@ -164,6 +164,41 @@ try {
   assert.ok(apart(1, 2, 'distance') < 0.06 && apart(1, 2, 'speed') < 0.08, `60 and 120 Hz launches differ: ${JSON.stringify(runs)}`);
   assert.ok(apart(0, 2, 'distance') < 0.12 && apart(0, 2, 'speed') < 0.12, `30 and 120 Hz launches differ: ${JSON.stringify(runs)}`);
 
+  // The expert for 45 s in a steady wind and in the wet (the planner's wind, aquaplaning and brake-curve
+  // terms, the wet tyres), on the calibrated car and one with a low nose: the same drive at 60, 120 and 240 steps/s.
+  // Not 30: there the expert loses the car in the fast corner near 27 s in some runs, as it did before this test.
+  const m120 = builds.find(m => m.hz === 120), conditions = {
+    wind: { windSpeed: 11, windDir: 0.7, windX: 11 * Math.cos(0.7), windY: 11 * Math.sin(0.7) },
+    wet: { wetness: 0.95, rain: 0.8 },
+  };
+  const weatherRuns = {};
+  for (const [name, change] of Object.entries(conditions)) for (const setup of [{}, { frontRideHeightMm: 25 }]) {
+    const distances = [1 / 60, 1 / 120, 1 / 240].map(dt => {
+      reseed();
+      m120.Car.config.weather = { ...m120.neutralWeather(), ...change };
+      const t = m120.Presets.createGrandPrixTrack(14);
+      const slot = t.getGridSlot(0), car = new m120.Car(slot.pos, slot.heading, null, '#fff', 'expert', 60, 25);
+      car.currentCheckpointIdx = (slot.checkpointIdx + 1) % t.checkpoints.length;
+      car.applySetup(setup); car.isRaceMode = true; car.mistakesEnabled = false;
+      let distance = 0;
+      for (let step = 0, n = Math.round(45 / dt); step < n; step++) { car.updateSensors(t); car.updatePhysics(car.planDrive(t).expert, dt, t); distance += car.speed * dt; }
+      assert.ok(car.isAlive, `${name} ${JSON.stringify(setup)}: car lost at dt=${dt}`);
+      return distance;
+    });
+    weatherRuns[name + (setup.frontRideHeightMm ? '+low nose' : '')] = distances.map(d => Math.round(d));
+    for (const d of distances) assert.ok(Math.abs(d / distances[1] - 1) < 0.01, `${name}: 60, 120 and 240 Hz drives differ: ${distances}`);
+  }
+  m120.Car.config.weather = m120.neutralWeather();
+  // A changed forecast soaks the track at the same rate at any step.
+  const soaked = [1 / 30, 1 / 60, 1 / 120].map(dt => {
+    const weather = new m120.Weather('sunny', 3);
+    weather.changeForecast('storm', 4);
+    for (let step = 0, n = Math.round(60 / dt); step < n; step++) weather.step(dt);
+    return weather.state.wetness;
+  });
+  assert.ok(soaked.every(w => w > 0.1 && Math.abs(w - soaked[2]) < 0.1), `wetness 60 s after the forecast changed: ${soaked}`);
+
+  console.log(`45 s in wind and wet, m at 60/120/240 Hz: ${JSON.stringify(weatherRuns)}; wetness 60 s after a storm forecast ${soaked.map(w => w.toFixed(2)).join('/')}.`);
   console.log(`Step-rate scaling passed at ${RATES.join('/')} Hz: compute budgets in simulated time, teacher samples/s (driver+line) ${JSON.stringify(sampleRates)}, online learning 60 samples and 2 passes per second; 4 s launch 30/60/120 Hz: ${runs.map(r => r.distance.toFixed(1) + ' m').join(' / ')}.`);
 } finally {
   for (const output of outputs) await rm(output, { recursive: true, force: true });

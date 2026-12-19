@@ -199,6 +199,32 @@ try {
   for (const junk of [undefined, null, 3, 'x', [], { '#nobody': { rearWing: 1 } }, { [red]: 'x' }, { [red]: {} }]) assert.deepEqual(clampSetups(junk, Population.COLORS), {});
   assert.deepEqual(clampSetups({ [red]: { rearWing: 9 } }, Population.COLORS), { [red]: { ...DEFAULT_SETUP, rearWing: 1 } });
 
+  // The planner sees the ride heights: the calibrated ones leave its plan untouched (exactly 1), a
+  // nose set low chokes the floor when the car brakes from speed, a high car has less at every speed.
+  const planned = setup => { const x = fresh(); x.applySetup(setup); return x; };
+  for (const setup of [{}, { frontWing: -1, rearWing: 1 }, { tyreGrip: 1.03, brakeBias: 0.55 }]) for (const v of [0, 33, 90]) for (const braking of [false, true])
+    assert.equal(planned(setup).floorPlanFactor(v, braking), 1, 'calibrated ride heights plan the calibrated downforce');
+  const nose = planned({ frontRideHeightMm: 25 }), tall = planned({ frontRideHeightMm: 40, rearRideHeightMm: 65 });
+  assert.ok(nose.floorPlanFactor(80, true) < 0.85, `low nose braking from 80 m/s plans ${nose.floorPlanFactor(80, true).toFixed(3)} of the downforce`);
+  assert.ok(nose.floorPlanFactor(40, false) > 1, 'the low nose works better in a slow corner');
+  for (const v of [30, 50, 70]) assert.ok(tall.floorPlanFactor(v, false) < 0.97, `a tall car has less downforce at ${v} m/s`);
+  nose.applySetup(DEFAULT_SETUP);
+  assert.equal(nose.floorPlanFactor(80, true), 1, 'back to the default plan');
+  // Brake bias: the straight-line pedal eases only when the front axle gets more than its calibrated share.
+  assert.equal(planned({ brakeBias: 0.55 }).trailBrakePedal, Car.TRAIL_BRAKE_PEDAL);
+  assert.equal(fresh().trailBrakePedal, Car.TRAIL_BRAKE_PEDAL);
+  assert.ok(planned({ brakeBias: 0.65 }).trailBrakePedal < Car.TRAIL_BRAKE_PEDAL);
+  // The expert laps on extreme setups without leaving the road (before the floor plan the low nose hit the barrier).
+  for (const setup of [{ frontRideHeightMm: 25 }, { frontRideHeightMm: 25, rearRideHeightMm: 45 }, { frontRideHeightMm: 40, rearRideHeightMm: 65 }, { frontWing: -1, rearWing: -1 }, { brakeBias: 0.65 }]) {
+    randomState = 7920;
+    const lap = Presets.createGrandPrixTrack(14), slot = lap.getGridSlot(0), x = new Car(slot.pos, slot.heading, null, '#fff', 'solo', 60, 25);
+    x.applySetup(setup); x.currentCheckpointIdx = (slot.checkpointIdx + 1) % lap.checkpoints.length;
+    x.isRaceMode = true; x.mistakesEnabled = false; x.rollLapPerformanceVariation = () => {};
+    let off = 0;
+    for (let i = 0; i < 110 * 120 && x.isAlive; i++) { x.updateSensors(lap); x.updatePhysics(x.planDrive(lap).expert, 1 / 120, lap); if (x.surface !== 'asphalt') off++; }
+    assert.ok(x.isAlive && off === 0, `expert on ${JSON.stringify(setup)}: alive ${x.isAlive}, ${off} steps off the asphalt`);
+  }
+
   // The setup belongs to the driver: every way of rebuilding the field keeps it, for that car only.
   const mine = { ...DEFAULT_SETUP, rearWing: 0.5, brakeBias: 0.57 };
   const keeps = (field, after) => field.cars.forEach(x => assert.deepEqual(x.setup, x.color === red ? mine : DEFAULT_SETUP, `setup after ${after}`));

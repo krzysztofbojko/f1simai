@@ -15,7 +15,7 @@ try {
   const { Population } = await import(pathToFileURL(join(output, 'population.mjs')));
   const { Presets } = await import(pathToFileURL(join(output, 'presets.mjs')));
   const seeds = [145, 456, 789];
-  const expected = ['79ea828d4751ffdd', '957ef132e556e0e6', 'a00c5e2b23b3fbd2'];
+  const expected = ['a46b3bd0f38614be', '23f99bc571533927', '5b3843ac42677745'];
   const run = applyDefault => seeds.map(seed => {
     let state = seed;
     Math.random = () => { state = (Math.imul(1664525, state) + 1013904223) >>> 0; return state / 4294967296; };
