@@ -14,6 +14,8 @@ import { RaceHud } from './Hud';
 import { Dashboard } from './Dashboard';
 import { Textures } from './Textures';
 import { Rain } from './Rain';
+import { MicrophoneMarker } from './MicrophoneMarker';
+import type { MicrophoneMark } from '../../ui/MicrophoneTool';
 import { Look, PixelArt } from './PixelArt';
 import { PixelPass } from './PixelPass';
 import type { WeatherState } from '../../physics/Weather';
@@ -36,6 +38,8 @@ export interface FrameState {
   winner: string | null;
   /** Sky, rain and the water on the track. */
   weather: WeatherState;
+  /** The trackside microphone, if one stands or is being placed. Read once the camera has moved: a dragged one follows it. */
+  microphone: () => MicrophoneMark | null;
 }
 
 /** Sun direction (towards the light): high afternoon sun from the upper left of the top view. */
@@ -90,6 +94,7 @@ export class SceneRenderer {
   private readonly fleet = new CarFleet();
   private readonly effects = new Effects();
   private readonly overlays = new Overlays();
+  private readonly microphone: MicrophoneMarker;
   private readonly labels: Labels;
   private readonly hud: RaceHud;
   private readonly dashboard: Dashboard;
@@ -119,6 +124,10 @@ export class SceneRenderer {
     room.dispose();
     pmrem.dispose();
     this.scene.background = this.groundColor;
+    const labelLayer = document.createElement('div');
+    labelLayer.className = 'label-layer';
+    overlayRoot.appendChild(labelLayer);
+    this.microphone = new MicrophoneMarker(labelLayer);
     this.setLook(look);
     this.setSky('day');
 
@@ -128,11 +137,8 @@ export class SceneRenderer {
     this.sun.shadow.bias = -0.0003;
     this.scene.add(this.sun, this.sun.target);
 
-    this.scene.add(this.trackMesh.group, this.trackMesh.checkpoints, this.effects.group, this.fleet.group, this.overlays.group, this.rain.mesh);
+    this.scene.add(this.trackMesh.group, this.trackMesh.checkpoints, this.effects.group, this.fleet.group, this.overlays.group, this.microphone.group, this.rain.mesh);
 
-    const labelLayer = document.createElement('div');
-    labelLayer.className = 'label-layer';
-    overlayRoot.appendChild(labelLayer);
     this.labels = new Labels(labelLayer);
     this.hud = new RaceHud(overlayRoot);
     this.dashboard = new Dashboard(overlayRoot);
@@ -145,6 +151,7 @@ export class SceneRenderer {
     this.fleet.setLook(look);
     this.effects.setLook(look);
     this.overlays.setLook(look);
+    this.microphone.setLook(look);
     this.overlayRoot.classList.toggle('look-pixel', look === 'pixel');
     if (!this.skyKind) return;
     const kind = this.skyKind;
@@ -169,7 +176,12 @@ export class SceneRenderer {
 
   get trackBounds() { return this.trackMesh.bounds; }
 
-  screenToWorld(sx: number, sy: number): Vector2 | null { return this.cameras.screenToWorld(sx, sy); }
+  screenToWorld(sx: number, sy: number, height = 0): Vector2 | null { return this.cameras.screenToWorld(sx, sy, height); }
+
+  /** CSS pixels of a world point, or null behind the camera. */
+  worldToScreen(x: number, y: number, height: number): { x: number; y: number } | null {
+    return this.cameras.worldToScreen(x, y, height, this.screen) ? { x: this.screen.x, y: this.screen.y } : null;
+  }
 
   /** Nearest live car within `radius` CSS pixels of a screen point, for any camera. */
   pickCar(sx: number, sy: number, cars: Car[], radius = 24): Car | null {
@@ -233,6 +245,8 @@ export class SceneRenderer {
     this.overlays.setSensors(sensorCar && sensorCar.isAlive && sensorCar !== cockpit ? sensorCar : null, sensorCar ? this.fleet.halfLength(sensorCar, rig.pixelsPerMetre) + 0.4 : 0);
     const badge = this.overlays.setDrawing(f.drawMode && f.drawing ? f.drawing.points : null, f.drawing?.mouse ?? null, f.drawing?.anchor ?? null);
     this.trackMesh.checkpoints.visible = this.showCheckpoints;
+    const microphone = f.drawMode ? null : f.microphone();
+    this.microphone.update(microphone, f.track);
 
     const view = this.updateSun();
     this.applyWeather(f.weather, view, f.drawMode, f.frozen ? 0 : dt);
@@ -246,6 +260,7 @@ export class SceneRenderer {
     const ppm = rig.pixelsPerMetre, anyCar = this.views[0]?.car;
     const carHalf = this.look === 'pixel' && ppm && anyCar ? this.fleet.halfLength(anyCar, ppm) * ppm : 0;
     this.labels.update(rig, this.views, this.showCarSpeed, f.drawMode ? [] : this.trackMesh.staticLabels, badge, carHalf);
+    this.microphone.updateOverlay(microphone, rig);
     this.hud.update(f.raceState, f.startLights, f.winner, f.drawMode, rig.pixelsPerMetre);
     this.dashboard.update(cockpit, dt);
   }

@@ -13,6 +13,7 @@ Przeglądarkowy symulator wyścigów w TypeScript i Vite. Dwadzieścia bolidów 
 - Rzadkie błędy hamowania lub skrętu AI w treningu i wyścigu; ochrona rekordowych sieci przed oceną takich okrążeń.
 - Sterowanie gracza: WASD lub strzałki; P zgłasza postój.
 - Profile obliczeniowe, pauza i przyspieszenie symulacji.
+- Dźwięk silnika bolidu wybranego przez użytkownika albo mikrofonu postawionego przy torze, który zbiera do 6 najbliższych aut (patrz „Dźwięk” niżej).
 - „Diagnostyka AI” (przycisk w pasku sterowania albo klawisz L): pływające okno, które nie zatrzymuje treningu, kwalifikacji ani wyścigu. Odświeża się co sekundę tylko wtedy, gdy jest otwarte. Można je przeciągać i zmieniać jego rozmiar.
   - Przegląd: werdykt („Uczy się”, „Sieć uczy się jeździć sama”, „Plateau”, „Regres”, „Zapaść różnorodności”) i kluczowe wskaźniki. Najważniejszy z nich to udział kroków, w których strażnik poprawił sieć: gdy spada, sieć prowadzi coraz większą część okrążenia sama. Trend mediany to nachylenie prostej dopasowanej do ostatnich 10 generacji (ujemne oznacza szybciej). Okno pokazuje też skuteczność prób wyjścia ze stagnacji, różnorodność stawki (średnia odległość wag od mózgu mistrza) i wyspy. Kafel „Najlepsza ocena” to mediana ostatnich 20 czystych okrążeń przyjętych mózgów najlepszego zespołu: miara postępu odporna na pojedyncze szczęśliwe okrążenia (wykres czasów pokazuje ją obok rekordu sesji). Dla bieżącej generacji podaje okrążenia czyste i nieoceniane, przyjęte lepsze mózgi, cofnięcia mózgu, wypadki według przyczyny, korekty online i przyczyny interwencji.
   - Uwagi: automatyczne uwagi do wykresów, od najpoważniejszych. Każda mówi, od której generacji trwa objaw i co można zrobić: czasy idą w złą stronę, model zbłądził (generacje trzymają się daleko od rekordu sesji), postęp mieści się w szumie, tylko lider jest szybki, nauka na ślepo (prawie brak czystych okrążeń), jedzie strażnik zamiast sieci, dominuje jedna przyczyna interwencji, korekty online stoją, lawina wypadków, więcej cofnięć niż rekordów, nikt się nie poprawia, wyspy bez pożytku, zapaść lub spadek różnorodności, mutacja stoi, nasycone neurony i „nauka utknęła” (dalsze generacje nic nie dają). Kliknięcie uwagi pokazuje jej wykres; w zakładce Trendy uwagi stoją też pod wykresami. Etykieta zakładki podaje liczbę ostrzeżeń.
@@ -96,6 +97,7 @@ npm run test:qualifying # zasady Q1–Q3, siatka startowa
 npm run test:islands   # wyspy treningowe: przenoszenie toru i reguły wymiany modeli
 npm run test:parity    # trening = wyścig: wrak i żółta flaga 15 s, holowanie, obrona, atak, trudne okrążenia, paliwo
 npm run test:robustness # trudne okrążenia, próby wyjścia ze stagnacji, limit migracji
+npm run test:sound     # dźwięk: kiedy gra, a kiedy milczy, wybór aut przy mikrofonie, zapis mikrofonu
 node scripts/bench-laptime.mjs 1800 145,456,789 # pomiar postępu nauki (ok. 15 min)
 npm run bench:step     # przepustowość fizyki: µs na krok i skrót stanu (do porównań po optymalizacjach)
 npm run test:runoff    # pobocza, bandy, powrót na asfalt i pomyłki AI
@@ -117,6 +119,7 @@ CI (`.github/workflows/ci.yml`) przy każdym pushu i pull requeście uruchamia `
 - `src/ai/` — sieci neuronowe, populacja, linie przejazdu, wyspy, taktyka wyścigowa, statystyki uczenia (`LearningStats.ts`), uwagi do wykresów (`LearningInsights.ts`), nadzorca treningu (`TrainingSupervisor.ts`) i log sesji do pobrania (`LearningLog.ts`).
 - `src/track/`, `src/math/` — geometria, presety, spline i wektory.
 - `src/rendering/three/` — scena Three.js: `SceneRenderer` (scena, światło, pogoda), `TrackMesh`, `CarFleet`, `Cameras`, `Effects`/`Particles`/`Rain`, `Labels`, `Overlays`, `Hud`; styl pixel art: `PixelArt` (tekstury rysowane kodem), `VoxelCar` (bolid z klocków), `PixelPass` (duże piksele, kontury, paleta); `src/rendering/HudCharts.ts` — wykresy telemetrii, `MotionInterpolator.ts` — płynny ruch między snapshotami.
+- `src/audio/` — dźwięk: `SoundScene` (kiedy i które auta słychać, odległość i efekt Dopplera), `EngineSound` (brzmienie silnika), `RaceSound` (wyjście dźwięku strony), `engine-loops.s16` (próbki). Obsługa w `src/ui/SoundControls.ts` i `src/ui/MicrophoneTool.ts`, wygląd mikrofonu w `src/rendering/three/MicrophoneMarker.ts` i `MicrophoneModel.ts`.
 - `scripts/` — testy regresyjne (`npm test`), benchmarki i diagnostyka.
 
 ## Dokumentacja
@@ -128,6 +131,8 @@ CI (`.github/workflows/ci.yml`) przy każdym pushu i pull requeście uruchamia `
 Projekt pierwotnie rozwijano przy użyciu Gemini Antigravity.
 
 Styl grafiki: w sekcji „Widok” lista „Styl grafiki” przełącza wygląd toru i bolidów między „Pixel art” (domyślny) a „Realistyczny”. Zmiana działa od razu, zostaje po odświeżeniu strony i nie wpływa na fizykę ani wyniki.
+
+Dźwięk: kliknij auto na torze albo kierowcę w tabeli, a usłyszysz jego silnik; ponowne kliknięcie wyłącza dźwięk. Auto wybrane samoczynnie przez kamerę milczy, dopóki go nie klikniesz. Głośnik i suwak w górnym pasku wyciszają dźwięk (także klawisz M) i ustawiają głośność. Przycisk „Mikrofon” pozwala postawić mikrofon kliknięciem na mapie, najdalej 300 m od toru (Esc anuluje), a potem przesunąć go myszą. Mikrofon zbiera najwyżej 6 najbliższych jadących aut z odległości do 400 m, z efektem Dopplera i podziałem na lewą i prawą stronę. Przełącznik „Słuchaj” wybiera między bolidem a mikrofonem. Dźwięk gra tylko przy tempie 1× i 2×, a milknie przy pauzie, po zakończeniu sesji i w ukrytej karcie. Głośność, wyciszenie i miejsce mikrofonu na każdym torze zapamiętują się lokalnie. Dźwięk nie wpływa na fizykę ani wyniki. Próbki silnika powstały z nagrania z Monzy autorstwa [wandererscapes](https://freesound.org/people/wandererscapes/sounds/410894/) (licencja CC0).
 
 Widok toru: przyciski +/− lub kółko myszy zmieniają zoom (25–800%). Przeciągnięcie przesuwa widok i wyłącza śledzenie. „Cały tor” dopasowuje trasę do okna. Wybierz zawodnika w tabeli lub kliknij auto, następnie włącz „Śledź zawodnika”; kamera podąża za wybranym autem także po zmianie generacji. Bez wcześniejszego wyboru przycisk wybiera aktualnego lidera. Kamera „Kokpit” pokazuje widok z oczu wybranego kierowcy (kołysze się razem z nadwoziem; kółko myszy zmienia pole widzenia 55–100°) z analogową deską rozdzielczą: obrotomierz z biegiem i światłami zmiany biegów, prędkościomierz, paliwo, bateria ERS, temperatury opon i hamulców (wskazówka biała: przód, pomarańczowa: tył) oraz kontrolki blokady kół, żółtej flagi, alei serwisowej i rezerwy paliwa.
 

@@ -65,6 +65,13 @@
         </div>
 
         <div class="cmd-group">
+          <div class="sound-controls" role="group" aria-label="Dźwięk">
+            <button id="btn-sound" class="f1-btn icon-btn" aria-label="Wycisz dźwięk" aria-pressed="false" aria-keyshortcuts="M"><span data-icon="speaker"></span></button>
+            <input type="range" id="slider-sound-volume" class="sound-volume" min="0" max="100" step="5" value="70" aria-label="Głośność" title="Głośność" />
+          </div>
+        </div>
+
+        <div class="cmd-group">
           <button id="btn-draw" class="f1-btn highlight"><span data-icon="pencil"></span><span>Rysuj tor</span></button>
           <button id="btn-drive" class="f1-btn accent"><span data-icon="wheel"></span><span>Gracz (WASD)</span></button>
           <button id="btn-refuel" class="f1-btn" title="Tankowanie całej stawki w treningu; w kwalifikacjach i wyścigu nikt nie tankuje"><span data-icon="fuel"></span><span>Tankuj</span></button>
@@ -88,12 +95,21 @@
               <button id="btn-zoom-in" class="f1-btn icon-btn" aria-label="Przybliż tor">+</button>
               <button id="btn-camera-fit" class="f1-btn">Cały tor</button>
               <button id="btn-camera-follow" class="f1-btn" aria-pressed="false"><span data-icon="target"></span><span>Śledź zawodnika</span></button>
+              <button id="btn-microphone" class="f1-btn" aria-pressed="false" title="Postaw mikrofon przy torze: kliknij miejsce na mapie, a usłyszysz przejeżdżające obok bolidy"><span data-icon="mic"></span><span>Mikrofon</span></button>
             </div>
             <div class="camera-modes" role="group" aria-label="Rodzaj kamery">
               <button class="f1-btn" data-camera-mode="top" aria-pressed="true">Z góry</button>
               <button class="f1-btn" data-camera-mode="chase" aria-pressed="false">Pościgowa</button>
               <button class="f1-btn" data-camera-mode="tv" aria-pressed="false">TV</button>
               <button class="f1-btn" data-camera-mode="cockpit" aria-pressed="false">Kokpit</button>
+            </div>
+            <div id="microphone-row" class="microphone-row hidden">
+              <span class="control-label" id="listen-label">Słuchaj:</span>
+              <div class="listen-switch" role="group" aria-labelledby="listen-label">
+                <button class="listen-switch-btn" data-listen="car" aria-pressed="true">Bolid</button>
+                <button class="listen-switch-btn" data-listen="microphone" aria-pressed="false">Mikrofon</button>
+              </div>
+              <button id="btn-microphone-remove" class="f1-btn" title="Usuń mikrofon z toru"><span data-icon="micRemove"></span><span>Usuń mikrofon</span></button>
             </div>
             <div id="camera-status">Kółko: zoom • Przeciągnij: przesuń • Kliknij zawodnika w tabeli</div>
           </div>

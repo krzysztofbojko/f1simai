@@ -22,6 +22,11 @@ import { InputController } from './ui/InputController';
 import { LearningPanel } from './ui/LearningPanel';
 import { SetupPanel } from './ui/SetupPanel';
 import { formatLapTime } from './ui/format';
+import { SoundControls } from './ui/SoundControls';
+import { MicrophoneTool } from './ui/MicrophoneTool';
+import { RaceSound } from './audio/RaceSound';
+import { MicrophoneStore, silenceReason, type CarSoundState } from './audio/SoundScene';
+import type { CarView } from './workers/CarView';
 import realTrackIndex from '../tracks/index.json';
 
 /** Metres between the centre points written to an exported track file. */
@@ -51,6 +56,18 @@ function weatherLine(w: WeatherState): string {
   return `POGODA ${sky} · powietrze ${Math.round(w.airTemp)}° · tor ${Math.round(w.trackTemp)}°${w.windSpeed > 0.5 ? ` · wiatr ${dir} ${wind.toFixed(0)} m/s` : ''} · nawierzchnia ${wetnessLabel(w.wetness)}`;
 }
 
+/** Storage of the page, or null where the browser blocks it. */
+function pageStorage(): Storage | null {
+  try { return window.localStorage; } catch { return null; }
+}
+
+function carSound(view: CarView): CarSoundState {
+  return {
+    id: view.color, rpm: view.engineRpm, gear: view.gear, throttle: view.effectiveThrottle,
+    x: view.x, y: view.y, angle: view.angle, speedKmh: view.speedKmh, isAlive: view.isAlive && !view.wreckRemoved,
+  };
+}
+
 class App {
   private canvas: HTMLCanvasElement;
   private brainCanvas: HTMLCanvasElement;
@@ -69,6 +86,8 @@ class App {
   private playerCar: Car | null = null;
   private isPlayerDriving: boolean = false;
   private selectedCar: Car | null = null;
+  /** The user chose `selectedCar`; false when a camera picked the leader on its own. Only a chosen car is heard. */
+  private carPickedByUser = false;
 
   private followSelected = false;
   private viewSize = { width: 0, height: 0 };
@@ -106,6 +125,11 @@ class App {
 
   private driverPressure = loadDriverPressure();
 
+  private soundControls!: SoundControls;
+  private sound!: RaceSound;
+  private microphone!: MicrophoneTool;
+  private lastSnapshot: SimSnapshot | null = null;
+
   constructor() {
     this.canvas = document.getElementById('sim-canvas') as HTMLCanvasElement;
     this.brainCanvas = document.getElementById('brain-canvas') as HTMLCanvasElement;
@@ -138,6 +162,7 @@ class App {
       onShift: down => this.onShift(down),
     });
 
+    this.setupSound();
     this.bridge = new SimBridge();
     this.setupBridgeSync();
     this.setupLearningPanel();
@@ -152,6 +177,73 @@ class App {
     requestAnimationFrame(this.loop.bind(this));
   }
 
+  /** Engine sound of the chosen car, or of the cars around the trackside microphone. */
+  private setupSound(): void {
+    this.microphone = new MicrophoneTool({
+      screenToWorld: (sx, sy, height) => this.renderer.screenToWorld(sx, sy, height),
+      worldToScreen: (x, y, height) => this.renderer.worldToScreen(x, y, height),
+      badgeHeight: () => this.renderer.cameras.badgeHeight,
+      viewSize: () => this.viewSize,
+      covered: (sx, sy, radius) => {
+        const map = this.canvas.getBoundingClientRect(), x = map.left + sx, y = map.top + sy;
+        return [...document.querySelectorAll('.camera-controls, .dashboard')].some(element => {
+          const panel = element.getBoundingClientRect();
+          return panel.width > 0 && x > panel.left - radius && x < panel.right + radius && y > panel.top - radius && y < panel.bottom + radius;
+        });
+      },
+      trackPoints: () => this.track.points,
+      onChange: placed => this.soundControls.setSource(placed ? 'microphone' : 'car'),
+    }, new MicrophoneStore(pageStorage()));
+    this.microphone.setTrack('gp');
+    this.soundControls = new SoundControls({
+      onVolume: volume => this.sound.setVolume(volume),
+      removeMicrophone: () => this.microphone.remove(),
+    });
+    this.sound = new RaceSound(this.soundControls.volume);
+    document.getElementById('btn-microphone')!.addEventListener('click', () => {
+      if (!this.microphone.cancel()) this.microphone.startPlacing();
+    });
+    window.addEventListener('keydown', e => { if (e.key === 'Escape') this.microphone.cancel(); });
+    document.addEventListener('visibilitychange', () => this.updateSound());
+  }
+
+  /**
+   * Runs on worker messages, not on animation frames: those stop in a covered window. The cars come
+   * straight from the snapshot, because the displayed ones are interpolated and lag behind it.
+   */
+  private updateSound(): void {
+    const snapshot = this.lastSnapshot, { position } = this.microphone;
+    if (!snapshot) return;
+    const source = this.soundControls.source(position !== null);
+    const picked = this.carPickedByUser ? this.selectedCar : null;
+    const view = picked && (picked === this.playerCar ? snapshot.playerCar : snapshot.cars.find(c => c.color === picked.color));
+    const car = view ? carSound(view) : null;
+    const silence = silenceReason({
+      muted: this.soundControls.muted,
+      hidden: document.hidden,
+      paused: this.isPaused,
+      raceState: this.sync.session.raceState,
+      speed: snapshot.speedMultiplier,
+      profile: snapshot.computeProfile ?? 'balanced',
+      source, car,
+    });
+    this.soundControls.show(silence, position !== null);
+    if (silence) this.sound.update(null);
+    else if (source === 'car') this.sound.update(car && { car });
+    else if (position) {
+      const cars = snapshot.playerCar ? [...snapshot.cars, snapshot.playerCar] : snapshot.cars;
+      this.sound.update({ microphone: { ...position, angle: this.renderer.cameras.viewAngle }, cars: cars.map(carSound) });
+    }
+  }
+
+  /** The user clicked a car or its driver: selects it, or clears it if it was already their choice. */
+  private togglePicked(car: Car): void {
+    // A car a camera had selected is confirmed by the first click, and heard from then on.
+    const clear = this.selectedCar === car && this.carPickedByUser;
+    this.selectedCar = clear ? null : car;
+    this.carPickedByUser = !clear;
+  }
+
   /** Learning diagnostics window: button or L opens it; the simulation keeps running. */
   private setupLearningPanel(): void {
     this.learningPanel = new LearningPanel(() => this.bridge.getLearningStats(), () => this.bridge.getLearningLog(), color => {
@@ -160,6 +252,7 @@ class App {
       const car = this.population.cars.find(c => c.color === color);
       if (!car) return;
       this.selectedCar = car;
+      this.carPickedByUser = true;
       this.bridge.setActiveCarColor(color);
     }, {
       setMode: mode => this.bridge.setSupervisorMode(mode),
@@ -243,6 +336,8 @@ class App {
       }
       this.sync.apply(snapshot, this.page);
       this.raceUI.onSnapshot(snapshot);
+      this.lastSnapshot = snapshot;
+      this.updateSound();
     };
   }
 
@@ -306,6 +401,7 @@ class App {
         // Chase, TV and cockpit need a car: default to the leader, as the follow button does.
         if (mode !== 'top' && !this.selectedCar) {
           this.selectedCar = this.population.currentLeader || this.population.cars[0] || null;
+          this.carPickedByUser = false;
           this.bridge.setActiveCarColor(this.selectedCar?.color || null);
         }
       });
@@ -314,6 +410,7 @@ class App {
       this.followSelected = !this.followSelected;
       if (this.followSelected && !this.selectedCar) {
         this.selectedCar = this.population.currentLeader || this.population.cars[0];
+        this.carPickedByUser = false;
         this.bridge.setActiveCarColor(this.selectedCar?.color || null);
       }
     });
@@ -327,11 +424,15 @@ class App {
       if (this.isDrawMode || e.button !== 0) return;
       this.didPan = false;
       this.panStart = { x: e.clientX, y: e.clientY };
-      const rect = canvas.getBoundingClientRect();
-      cameras.beginPan(e.clientX - rect.left, e.clientY - rect.top);
+      const rect = canvas.getBoundingClientRect(), sx = e.clientX - rect.left, sy = e.clientY - rect.top;
       canvas.setPointerCapture(e.pointerId);
+      if (this.microphone.pointerDown(sx, sy)) { this.panStart = null; return; }
+      cameras.beginPan(sx, sy);
     });
     canvas.addEventListener('pointermove', e => {
+      if (this.isDrawMode) return;
+      const at = canvas.getBoundingClientRect();
+      if (this.microphone.pointerMove(e.clientX - at.left, e.clientY - at.top, this.panStart !== null && this.didPan)) return;
       if (!this.panStart) return;
       const dx = e.clientX - this.panStart.x, dy = e.clientY - this.panStart.y;
       if (Math.hypot(dx, dy) > 4) this.didPan = true;
@@ -342,8 +443,9 @@ class App {
       }
     });
     const endPan = () => { this.panStart = null; cameras.endPan(); };
-    canvas.addEventListener('pointerup', endPan);
-    canvas.addEventListener('pointercancel', endPan);
+    canvas.addEventListener('pointerup', () => { this.microphone.pointerUp(); endPan(); });
+    canvas.addEventListener('pointercancel', () => { if (!this.microphone.placing) this.microphone.cancel(); endPan(); });
+    canvas.addEventListener('pointerleave', () => this.microphone.pointerLeave());
 
     // Drawing mouse events
     canvas.addEventListener('mousedown', (e) => {
@@ -390,12 +492,13 @@ class App {
     canvas.addEventListener('click', (e) => {
       if (this.isDrawMode || this.didPan) return;
       const rect = canvas.getBoundingClientRect();
+      if (this.microphone.click(e.clientX - rect.left, e.clientY - rect.top)) return;
       const candidates = this.playerCar ? [...this.population.cars, this.playerCar] : this.population.cars;
       // Constant screen-space selection radius, for any camera.
       const closestCar = this.renderer.pickCar(e.clientX - rect.left, e.clientY - rect.top, candidates, 24);
 
       if (closestCar) {
-        this.selectedCar = (this.selectedCar === closestCar) ? null : closestCar;
+        this.togglePicked(closestCar);
         this.bridge.setActiveCarColor(this.selectedCar ? this.selectedCar.color : null);
         if (this.isPlayerDriving && this.selectedCar) {
           for (const c of this.population.cars) {
@@ -417,12 +520,12 @@ class App {
       const carColor = item.getAttribute('data-car-color');
 
       if (isPlayer && this.playerCar) {
-        this.selectedCar = (this.selectedCar === this.playerCar) ? null : this.playerCar;
+        this.togglePicked(this.playerCar);
         this.bridge.setActiveCarColor(null);
       } else if (carColor) {
         const matched = this.population.cars.find(c => c.color === carColor);
         if (matched) {
-          this.selectedCar = (this.selectedCar === matched) ? null : matched;
+          this.togglePicked(matched);
           this.bridge.setActiveCarColor(this.selectedCar ? this.selectedCar.color : null);
           if (this.isPlayerDriving && this.selectedCar) {
             for (const c of this.population.cars) {
@@ -479,6 +582,7 @@ class App {
     btnDraw.addEventListener('click', () => {
       this.isDrawMode = !this.isDrawMode;
       if (this.isDrawMode) {
+        this.microphone.cancel();
         this.followSelected = false;
         btnDraw.classList.add('active');
         setControlContent(btnDraw, 'check', 'Zakończ rysowanie');
@@ -581,6 +685,7 @@ class App {
         if (!this.selectedCar) {
           this.selectedCar = this.population.currentLeader || this.population.cars[0];
         }
+        this.carPickedByUser = true;
 
         if (this.selectedCar) {
           for (const car of this.population.cars) {
@@ -644,6 +749,7 @@ class App {
       this.population = new Population(Population.MAX_CARS, this.track, this.population.rayCount, this.population.topology);
       this.population.setDriverPressure(this.driverPressure, true);
       this.bridge.setPreset('gp');
+      this.microphone.setTrack('gp');
       if (this.selectedCar) {
         const color = this.selectedCar.color;
         this.selectedCar = this.population.cars.find(c => c.color === color) || null;
@@ -664,6 +770,7 @@ class App {
       this.population = new Population(Population.MAX_CARS, this.track, this.population.rayCount, this.population.topology);
       this.population.setDriverPressure(this.driverPressure, true);
       this.bridge.setPreset('oval');
+      this.microphone.setTrack('oval');
       if (this.selectedCar) {
         const color = this.selectedCar.color;
         this.selectedCar = this.population.cars.find(c => c.color === color) || null;
@@ -1440,6 +1547,8 @@ class App {
       const pitLaneLoss = typeof data.pitLaneLoss === 'number' && data.pitLaneLoss > 0 ? data.pitLaneLoss : undefined;
       this.track.pitLaneLoss = pitLaneLoss ?? null;
       this.bridge.setCustomTrack(parsedPoints.map(p => ({ x: p.x, y: p.y })), this.trackWidth, !!direction, pitLaneLoss, pointGap);
+      // A circuit from the list goes by its file name; any other track by its shape.
+      this.microphone.setTrack(quiet && sourceName ? sourceName : MicrophoneStore.customTrackId(parsedPoints));
 
       if (this.playerCar) {
         this.playerCar.reset(this.track.startPosition, this.track.startAngle, true);
@@ -1488,6 +1597,7 @@ class App {
       this.selectedCar = null;
       this.bridge.setActiveCarColor(null);
       this.bridge.setCustomTrack(this.rawDrawnPoints.map(p => ({ x: p.x, y: p.y })), this.trackWidth);
+      this.microphone.setTrack(MicrophoneStore.customTrackId(this.rawDrawnPoints));
       if (this.playerCar) {
         this.playerCar.reset(this.track.startPosition, this.track.startAngle, true);
         this.playerCar.updateDimensionsForTrackWidth(this.trackWidth);
@@ -1534,7 +1644,12 @@ class App {
       : cameras.mode === 'chase' ? `${Math.round(cameras.chaseDistance)} m`
       : cameras.mode === 'cockpit' ? `FOV ${Math.round(cameras.cockpitFov)}°` : 'TV';
     const focusName = this.selectedCar?.driverName ?? this.population.currentLeader?.driverName ?? '';
-    document.getElementById('camera-status')!.textContent = cameras.mode === 'chase' ? `Kamera pościgowa: ${focusName} • Kółko: odległość`
+    const micButton = document.getElementById('btn-microphone')!;
+    micButton.setAttribute('aria-pressed', String(this.microphone.placing));
+    micButton.classList.toggle('mic-active', this.microphone.placing);
+    this.canvas.style.cursor = this.isDrawMode ? '' : this.microphone.cursor;
+    document.getElementById('camera-status')!.textContent = this.microphone.placing ? 'Kliknij miejsce przy torze, aby postawić mikrofon • Esc: anuluj'
+      : cameras.mode === 'chase' ? `Kamera pościgowa: ${focusName} • Kółko: odległość`
       : cameras.mode === 'tv' ? `Kamery TV: ${focusName}`
       : cameras.mode === 'cockpit' ? `Kokpit: ${focusName} • Kółko: pole widzenia`
       : this.followSelected && this.selectedCar ? `Śledzenie: ${this.selectedCar.driverName}` : 'Kółko: zoom • Przeciągnij: przesuń • Kliknij zawodnika w tabeli';
@@ -1554,6 +1669,10 @@ class App {
       startLights: this.sync.session.startLights,
       winner: this.sync.session.winner,
       weather: this.sync.session.weather,
+      microphone: () => {
+        this.microphone.follow();
+        return this.microphone.mark(this.soundControls.source(this.microphone.position !== null) === 'microphone');
+      },
     });
 
     // Update Telemetry & UI

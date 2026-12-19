@@ -19,6 +19,8 @@ const AHEAD = new THREE.Vector3(30, 0.55, 0);
 const COCKPIT_FOV_MIN = 55, COCKPIT_FOV_MAX = 100;
 /** Near plane: the cockpit camera sits a few centimetres from the halo. */
 const NEAR = 0.5, COCKPIT_NEAR = 0.05;
+/** The microphone's badge hangs just above it (m). */
+const BADGE_HEIGHT = 1.9;
 
 /**
  * Camera rig. The top view is orthographic and keeps the 2D view's controls (zoom at the cursor,
@@ -62,6 +64,18 @@ export class CameraRig {
 
   get active(): THREE.Camera { return this.mode === 'top' ? this.ortho : this.persp; }
   get isPerspective(): boolean { return this.mode !== 'top'; }
+  /** Direction the view faces on the ground (rad, simulation axes): up the screen in the top view. */
+  get viewAngle(): number {
+    if (this.mode === 'top') return -Math.PI / 2;
+    const direction = this.persp.getWorldDirection(this.v);
+    return Math.atan2(direction.z, direction.x);
+  }
+
+  /**
+   * Height (m) of the microphone's badge. The driver's eye is lower than the microphone: up there the badge
+   * would be above the horizon and go down the screen as it goes away, so the cockpit shows it on the ground.
+   */
+  get badgeHeight(): number { return this.mode === 'cockpit' ? 0 : BADGE_HEIGHT; }
 
   setViewport(width: number, height: number): void {
     this.width = Math.max(1, width);
@@ -196,10 +210,11 @@ export class CameraRig {
     this.persp.updateMatrixWorld();
   }
 
-  /** Ground point (simulation x, y) under a screen position, or null above the horizon. */
-  screenToWorld(sx: number, sy: number): Vector2 | null {
+  /** Point (simulation x, y) at `height` metres under a screen position, or null when the ray never gets there (sky). */
+  screenToWorld(sx: number, sy: number, height = 0): Vector2 | null {
     this.ndc.set(sx / this.width * 2 - 1, -(sy / this.height) * 2 + 1);
     this.raycaster.setFromCamera(this.ndc, this.active);
+    this.ground.constant = -height;
     const p = this.raycaster.ray.intersectPlane(this.ground, this.hit);
     return p ? new Vector2(p.x, p.z) : null;
   }
