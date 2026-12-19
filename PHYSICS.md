@@ -49,13 +49,15 @@ Skutki (ekspert, przed → po):
 - Aerodynamika: gęstość 1,225 kg/m³, `Cd*A=1,00 m²`, `Cl*A=4,30 m²` (do 28.10.2026 3,10 m²; skrzydła zamknięte, Z-Mode). Opór przeciwdziała całemu wektorowi prędkości względem nieruchomego powietrza; docisk rośnie z kwadratem prędkości.
 - Bazowe tarcie: 1,85, z mnożnikiem osiągów i wrażliwością opon na obciążenie przy transferze bocznym (sekcja „Wrażliwość opon na obciążenie”).
 - Obciążenia osi sumują się do ciężaru i docisku. Transfer wzdłużny korzysta z przyspieszenia poprzedniego kroku.
-- Napęd, hamowanie i toczenie wykorzystują wspólny budżet siły wzdłużnej osi. Żądanie hamowania rozdzielane jest 56/44 i ograniczane osobno na osiach.
+- Napęd, hamowanie i toczenie wykorzystują wspólny budżet siły wzdłużnej osi. Żądanie hamowania rozdzielane jest 60/40 (`BRAKE_BIAS`) i ograniczane osobno na osiach.
 - Siła boczna każdej osi korzysta z pozostałego koła tarcia `sqrt((mu*Fz)^2-Fx^2)`. Skręt i korekcja poślizgu są sumowane w tej samej osi i wspólnie ograniczane.
 - Globalny wektor prędkości jest aktualizowany jeden raz z wynikowej siły. Zmiana orientacji nadwozia sama nie obraca pędu.
 - Powyżej ok. 8 m/s działa dynamiczny model jednośladu (patrz „Dynamika poślizgu”); poniżej — kinematyczna odpowiedź pierwszego rzędu (0,05 s), ograniczona dostępną siłą boczną. Przejście jest płynne (8–16 m/s).
 - Telemetria G jest podpisanym przyspieszeniem ze zmiany prędkości, rzutowanym na osie pojazdu z początku kroku. Nie jest obcinana przed wykorzystaniem w transferze mas.
 
-Worker używa stałego kroku 1/60 s i akumulatora rzeczywistego czasu. Tryb Balanced 1× nie wykonuje dodatkowych kroków tylko dlatego, że ticker uruchamia się co 16 ms. Po pauzie nie nadrabia czasu zatrzymania. Długie opóźnienia ograniczane są do 0,25 s, a liczba kroków do budżetu profilu, aby uniknąć spirali nadrabiania. Profile Performance i Turbo celowo przyspieszają symulację; MAX wykorzystuje dostępny budżet.
+Worker używa stałego kroku 1/120 s i akumulatora rzeczywistego czasu. Tryb Balanced 1× nie wykonuje dodatkowych kroków tylko dlatego, że ticker uruchamia się co 16 ms. Po pauzie nie nadrabia czasu zatrzymania. Długie opóźnienia ograniczane są do 0,25 s, a liczba kroków do budżetu profilu, aby uniknąć spirali nadrabiania. Profile Performance i Turbo celowo przyspieszają symulację; MAX wykorzystuje dostępny budżet.
+
+Budżety profili (`src/workers/ComputeProfiles.ts`) są liczone w czasie symulowanym, dostrojonym dawniej na 60 kroków/s: tick może zasymulować najwyżej 0,25 s (Eco), 3,33 s (Balanced), 4,17 s (Performance) i 5 s (Turbo), czyli przy 120 Hz 30 / 400 / 500 / 600 kroków. `stepsPerTick` jest wielokrotnością czasu rzeczywistego, więc jego górny limit (np. 300× w Turbo) nie zależy od kroku. Nauka online (próbka co 1/60 s korekt, trening co 0,5 s) i destylacja (20 próbek sterowania i 10 próbek linii na sekundę) też liczą się w sekundach; gdy częstość nie dzieli kroku (np. 20/s przy 30 Hz), odstęp w krokach jest zaokrąglany (`stepsPer`, tam 15/s). Sprawdza to `test-physics-rate` przy 30/60/120/240 Hz.
 
 ## AI, paliwo i postój
 
@@ -181,7 +183,7 @@ Wyjścia sieci `[skręt, gaz, hamulec]` są faktycznym sterowaniem (`Car.getAICo
 
 ## Dynamika poślizgu
 
-Model jednośladu (`Car.updatePhysics`): kąty znoszenia osi → siła boczna `Fy = Fmax·tanh(Cα·α/Fmax)` (Cα = 22·Fz, Fmax z koła tarcia osi) → moment na bryłę o bezwładności `Iz = 1,3·m`. Napęd i hamowanie mają **priorytet stabilności**: oś zachowuje siłę boczną użytą w poprzednim kroku (×1,1), a napęd/hamulec dostają resztę koła tarcia (jak TC/ESC). Skręt koła podąża za poleceniem z opóźnieniem 0,09 s.
+Model jednośladu (`Car.updatePhysics`): kąty znoszenia osi → siła boczna `Fy = Fmax·tanh(Cα·α/Fmax)` (Cα = 30·Fz, `CORNERING_STIFFNESS`; Fmax z koła tarcia osi) → moment na bryłę o bezwładności `Iz = 1,3·m`. Napęd nie ma rezerwy siły bocznej ani kontroli trakcji: może wziąć całe koło tarcia tylnej osi, a sile bocznej zostaje reszta. Rezerwę mają tylko hamulce (`BRAKE_LATERAL_RESERVE`): oś zachowuje siłę boczną użytą w poprzednim kroku (×1,1), a hamulec dostaje resztę koła tarcia. Skręt koła podąża za poleceniem z opóźnieniem 0,09 s.
 
 Płynny skręt (24.10.2026): opóźnienie skrętu to teraz dwa równe stopnie pierwszego rzędu po 0,045 s (dłonie i przekładnia), rozwiązane dokładnie dla polecenia stałego w kroku, więc wynik nie zależy od częstotliwości kroku. Wcześniej jeden stopień 0,09 s ruszał koła z pełną prędkością w chwili skoku polecenia (przejęcie sterowania przez strażnika, oddanie go sieci, skok wyjścia sieci) i koła „przeskakiwały” bez rozpędu. Cel pościgu geometrycznego rośnie z prędkością bez górnej granicy (`max(8, 5 + 0,25·v)` m, wcześniej do 14 m). Pościg prostuje błąd kursu w czasie ok. `cel/(2·v)`, przy 14 m i 80 m/s to 0,09 s, czyli tyle, co opóźnienie skrętu: koła piłowały wtedy kilka razy na sekundę, a sieć uczyła się tego od nauczyciela. Pomiar (10 bolidów, tor GP, po 200 s): skoki kół (przyspieszenie kątowe > 1500 °/s²) 0,13 → 0,03 na bolid na sekundę, najostrzejsze szarpnięcia (p99,99) ok. 5500 → 2250 °/s² (4 ziarna); odpadnięcia 29 → 13, czas poza asfaltem 3,1% → 2,4% (8 ziaren). `bench-laptime` (600 s): najlepsze okrążenie 54,11 → 53,10 s, mediana rekordów 59,9 → 58,1 s. Sam nauczyciel solo jest ok. 0,3 s wolniejszy (54,3 → 54,6 s).
 
@@ -254,7 +256,7 @@ Wcześniej moc oddawania rosła liniowo ze stanem baterii od 10% do 90%, a MGU-K
 ## Opony: temperatura i zużycie (na oś)
 
 - Od 28.10.2026 temperatura osi ma dwie warstwy (opis w sekcji „Poprawki z audytu »argon«”). Bilans poniżej opisuje ciepło całej opony: poślizg trafia w bieżnik, histereza i blokada w karkas, chłodzenie działa na bieżnik.
-- Stan: temperatura i zużycie osi przedniej i tylnej. Bilans: ciepło z mocy poślizgu bocznego (`siła · prędkość · tan α`, ×2), z pełzania wzdłużnego (1,2% `|Fx|·v`, przy zablokowanej osi 35% `|Fx|·v` bez mnożnika przodu), z histerezy (`0,0075·Fz·v`), oś przednia ×1,6; chłodzenie konwekcją `∝ v^0,8` i torem; pojemność 12 kJ/K (stała czasowa ok. 40 s).
+- Stan: temperatura i zużycie osi przedniej i tylnej. Bilans: ciepło z mocy poślizgu bocznego (`siła · prędkość · tan α`, ×2), z pełzania wzdłużnego (1,2% `|Fx|·v`, przy zablokowanej osi 35% `|Fx|·v` bez mnożnika przodu), z histerezy (`0,0075·Fz·v`), oś przednia ×1,6; chłodzenie konwekcją `∝ v^0,8` i torem; pojemność 3 kJ/K bieżnika (`TYRE_SURFACE_CAPACITY`) i 9 kJ/K karkasu (`TYRE_CORE_CAPACITY`), połączonych przewodzeniem 2000 W/K (razem 12 kJ/K, jak w dawnym modelu jednowarstwowym).
 - Mnożnik przyczepności osi: dzwon temperaturowy (optimum 100 °C, zimno do 0,80, przegrzanie do 0,75) razy zużycie (do −25% przy W=1). Wchodzi do limitów osi i do planowanej przyczepności (kierowca zwalnia na zimnych/zużytych oponach).
 - Model opon działa zawsze, tak samo w treningu i w wyścigu (bez przełącznika „koców”). Auto startuje z 85 °C; pit stop daje nowy komplet. Zużycie > 70% wywołuje zjazd do boksu (patrz „AI, paliwo i postój”).
 - Kalibracja (`npm run diag:nn`): temperatury ok. 80–115 °C, tempo wyścigowe ok. 3–5% wolniejsze od treningowego.
@@ -442,7 +444,7 @@ Stan po zmianach z 18.10.2026. Od 23.10.2026 wszystkie elementy poniżej działa
 - **Przepływ pod podłogą**: aerodynamika widzi prześwit przez filtr 0,05 s (`FLOOR_FLOW_LAG`), który chroni próg zerwania przed migotaniem. `rideHeightLift` bez zmian: optimum przodu ok. 16 mm, tyłu ok. 35 mm, spadek do 75% poniżej 8/15 mm.
 - **Deska**: przy prześwicie < 0 kontakt 3,5 MN/m i 85 kN·s/m. Siłę przejmuje podłoga zamiast opon, a tarcie deski 0,32·F działa jak dodatkowy opór. Poza asfaltem są garby: nowa wysokość co ok. 2,5 m drogi, amplituda trawa 6 mm, żwir 14 mm (`random()` ze ziarnem). HUD: „⚠ DOBIJANIE DESKI”.
 - **Morświnowanie** (zawsze włączone od 23.10.2026, wcześniej domyślnie wyłączone): histereza przepływu. Zerwanie poniżej 8/15 mm, ponowne przylgnięcie dopiero powyżej 12/19 mm, strata 40% docisku (`PORPOISING_STALL_LOSS`). Przy podłodze pracującej przy progu zerwania (np. Cl·A ≈ 5 przy 80 m/s) daje to stabilny cykl ok. 3,5–4 Hz, ok. 3 mm rms przy każdym kroku symulacji. HUD: „⚠ MORŚWINOWANIE x Hz”.
-- **Opóźnienie o jeden krok**: zawieszenie dostaje `longitudinalG`/`lateralG` z poprzedniego kroku (16,7 ms przy 60 Hz), bo przyspieszenia znane są dopiero po całkowaniu. To świadoma decyzja. Opóźnienie jest krótsze od relaksacji opony i od okresu przechyłu, a predykcja przyspieszenia mogłaby wzbudzić oscylacje między transferem a siłami opon.
+- **Opóźnienie o jeden krok**: zawieszenie dostaje `longitudinalG`/`lateralG` z poprzedniego kroku (8,3 ms przy 120 Hz), bo przyspieszenia znane są dopiero po całkowaniu. To świadoma decyzja. Opóźnienie jest krótsze od relaksacji opony i od okresu przechyłu, a predykcja przyspieszenia mogłaby wzbudzić oscylacje między transferem a siłami opon.
 - Na torze GP w treningu (vmax ok. 83 m/s) najniższy prześwit podłogi wynosi 12/30 mm. Progi zerwania nie są osiągane, a deska nie dotyka asfaltu ani pobocza, więc włączenie morświnowania na stałe nie zmieniło czasów (`test-timing`: 46,619 s przed i po). Oba zjawiska ujawnią się przy większym docisku lub wyższych prędkościach.
 
 ## Wejścia sieci kierowcy (rayCount + 13)
@@ -460,6 +462,17 @@ Autozapis zawiera teraz też energię ERS i stan opon (temperatury, zużycie) ka
 - Bez przechyłu oś ma nadal `μ·Fz`. Zależność przyczepności od prędkości i docisku pozostaje skalibrowana jak wcześniej. Model zastępuje dawną jednolitą karę ≤8%.
 - Wersji ze stałym `Fz0`, w której μ maleje także z dociskiem, nie przyjęto. Szybsze okrążenie w wolnych zakrętach podwajało liczbę kontaktów w treningu. Wersja z k = 0,25 dawała ok. 48 uderzeń w bandę na 600 s (wcześniej 3).
 - Działa zawsze (dawny przełącznik `LOAD_SENSITIVITY` usunięto). `diag:nn` przyjmuje `LSK=<k>` do badania wykładnika.
+
+## Setup bolidu: skrzydła (`src/physics/CarSetup.ts`)
+
+- Podział: prawa fizyki to stałe wspólne dla wszystkich aut (`Car`, `Tyres`, `SimConfig`), konstrukcja jest stała, a **setup** to nastawy per auto w ścisłych zakresach (`SETUP_LIMITS`). Setup to czyste dane (same liczby): `frontWing` i `rearWing`, każde od −1 (najmniejszy opór) do +1 (największy docisk), 0 = skalibrowane auto.
+- Zastosowanie: `Car.applySetup(setup)` przy budowie auta i przy zmianie nastaw, nie w kroku fizyki. Wartości spoza zakresu są obcinane (`clampSetup`), śmieci (brak, `NaN`, nie liczba) wracają do wartości domyślnej. Współczynniki liczone zawsze od bazy (`BASE_DOWNFORCE_COEFF` 4,30 i `BASE_DRAG_COEFF` 1,00), więc ponowne zastosowanie się nie kumuluje, a domyślny setup przywraca bazę bit w bit. Krok fizyki i planista czytają tylko gotowe współczynniki (`downforceCoeff`, `dragCoeff`, docisk skrzydeł na osiach).
+- Model skrzydeł: przednie ma 18% docisku i 16% oporu auta, tylne 22% i 24% (reszta to podłoga i nadwozie, bez zmian). Pełny przesuw zmienia docisk danego skrzydła o ±35%, a jego opór rośnie z tym samym czynnikiem do potęgi 1,25 (ostatnie stopnie docisku kosztują więcej oporu). Oba skrzydła na maksimum: ok. +14% docisku przy +18% oporu, na minimum ok. −14% docisku przy −17% oporu.
+- Balans: docisk dodany lub odjęty przez skrzydło trafia na jego oś, więc tylne przesuwa balans do tyłu, a przednie do przodu. Przesunięcie od wysokości jazdy (do ±0,04) działa niezależnie. Przednie skrzydło nie może być ustawione mocniej niż tylne (`limitWingPair`).
+- Pomiar (`scripts/test-car-setup.mjs`, prosta, 40 s pełnego gazu): prędkość 90,6 / 84,9 / 80,3 m/s dla skrzydeł −1 / 0 / +1; hamowanie ze 300 km/h 1,12 / 1,25 / 1,39 g. Domyślny setup nie zmienia hashy stanu `bench:step`.
+- Pozostałe pola `CarSetup`: `brakeBias` (0,55–0,65), `tyreGrip` (0,97–1,03) i statyczny prześwit (przód 25–40 mm, tył 45–65 mm). Setupy stawki trzyma `Population.carSetups` (według koloru kierowcy), więc dostaje je każde nowo zbudowane auto i wyspy treningowe. Panel zapisuje je w `localStorage` (`f1_car_setups`).
+- Zmiana na jadącym aucie nie zeruje zawieszenia: nowy prześwit statyczny przesuwa nadwozie o różnicę, a okrążenie jest oznaczane jako nieoceniające modelu.
+- Jeszcze nie ma: zapisu setupów w pliku modelu AI. Ciśnienie opon i camber to kolejne pola `CarSetup` (każde z własnym zakresem w `SETUP_LIMITS`).
 
 ## Ślad aerodynamiczny: zasysanie i brudne powietrze
 

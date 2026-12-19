@@ -1,5 +1,17 @@
 import { neutralWeather, type TrackConditions, type WeatherState } from './Weather';
 
+/** Fixed physics step shared by the main simulation and training islands. */
+export const PHYSICS_HZ = 120;
+export const PHYSICS_DT = 1 / PHYSICS_HZ;
+
+/**
+ * Physics steps between two events that happen `eventsPerSecond` times per simulated second
+ * (a whole number of steps, at least one), so a periodic job keeps its rate at any step rate.
+ */
+export function stepsPer(eventsPerSecond: number, hz: number = PHYSICS_HZ): number {
+  return Math.max(1, Math.round(hz / eventsPerSecond));
+}
+
 export const DEFAULT_STRESS_LAP_SHARE = 0.25;
 /** Stress-lap share from a setting: 0..0.6, anything invalid falls back to the default. */
 export function clampStressShare(value: unknown): number {

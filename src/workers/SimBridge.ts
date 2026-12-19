@@ -1,7 +1,9 @@
 import { loadDriverPressure } from '../ai/DriverPressure';
-import { clampCarCount } from '../ai/Population';
+import { Population, clampCarCount } from '../ai/Population';
+import { clampSetups, type CarSetup, type CarSetups } from '../physics/CarSetup';
 import type { SimSnapshot, ComputeProfile, ComputeProfileOptions, ComputeProfileConfig, TopologySpecifier, LearningReport, LearningLog } from './sim.worker';
 import type { SupervisorMode } from '../ai/TrainingSupervisor';
+import { SlowFieldCache } from './SnapshotDelta';
 
 export type { ComputeProfile, ComputeProfileOptions, ComputeProfileConfig, TopologySpecifier, LearningReport, LearningLog };
 
@@ -27,6 +29,8 @@ export class SimBridge {
   private pendingLearningStats: PendingRequest<LearningReport>[] = [];
   private pendingLearningLog: PendingRequest<LearningLog>[] = [];
   private nextRequestId = 1;
+  /** The worker posts the slow snapshot fields only when they change; this keeps the last copy. */
+  private readonly slowFields = new SlowFieldCache();
   public onTrackError?: (message: string) => void;
   /** The worker could not start or has failed: the simulation cannot run in this page. */
   public unavailable = false;
@@ -102,18 +106,22 @@ export class SimBridge {
             if (data.topology) this.currentTopology = data.topology;
             break;
 
-          case 'SNAPSHOT':
-            this.latestSnapshot = data.snapshot;
-            if (data.snapshot?.computeProfile) {
-              this.currentComputeProfile = data.snapshot.computeProfile;
+          case 'SNAPSHOT': {
+            // Completed as soon as it arrives, so a snapshot that comes before the page callback is set
+            // still leaves its slow fields in the cache.
+            const snapshot: SimSnapshot | undefined = data.snapshot ? this.slowFields.complete(data.snapshot) : undefined;
+            this.latestSnapshot = snapshot ?? null;
+            if (snapshot?.computeProfile) {
+              this.currentComputeProfile = snapshot.computeProfile;
             }
-            if (data.snapshot?.topology) {
-              this.currentTopology = data.snapshot.topology;
+            if (snapshot?.topology) {
+              this.currentTopology = snapshot.topology;
             }
-            if (this.onSnapshotCallback) {
-              this.onSnapshotCallback(data.snapshot);
+            if (snapshot && this.onSnapshotCallback) {
+              this.onSnapshotCallback(snapshot);
             }
             break;
+          }
 
           case 'TRACK_ERROR':
             this.onTrackError?.(data.message || 'Niepoprawna geometria toru.');
@@ -165,7 +173,7 @@ export class SimBridge {
         this.markUnavailable();
       };
 
-      this.worker.postMessage({ type: 'INIT', profile: this.currentComputeProfile, topology: this.currentTopology, driverPressure: loadDriverPressure(), carCount: loadCarCount() });
+      this.worker.postMessage({ type: 'INIT', profile: this.currentComputeProfile, topology: this.currentTopology, driverPressure: loadDriverPressure(), carCount: loadCarCount(), carSetups: loadCarSetups() });
     } catch (err) {
       console.warn('Web Worker could not be started in current environment:', err);
       this.worker = null;
@@ -296,6 +304,10 @@ export class SimBridge {
     this.worker?.postMessage({ type: 'SET_ACTIVE_CAR_COLOR', carColor });
   }
 
+  public setCarSetup(carColor: string, setup: CarSetup): void {
+    this.worker?.postMessage({ type: 'SET_CAR_SETUP', carColor, setup });
+  }
+
   public sendPlayerInput(control: { steer: number; throttle: number; brake: number }): void {
     this.worker?.postMessage({ type: 'PLAYER_INPUT', control });
   }
@@ -357,4 +369,15 @@ export class SimBridge {
 export function loadCarCount(): number {
   try { const v = localStorage.getItem('f1_training_cars'); if (v !== null) return clampCarCount(v); } catch {}
   return clampCarCount(undefined);
+}
+
+const CAR_SETUPS_KEY = 'f1_car_setups';
+
+/** Car setups the user chose last, by driver colour (none: every car is the calibrated one). */
+export function loadCarSetups(): CarSetups {
+  try { return clampSetups(JSON.parse(localStorage.getItem(CAR_SETUPS_KEY) ?? '{}'), Population.COLORS); } catch { return {}; }
+}
+
+export function saveCarSetups(setups: CarSetups): void {
+  try { localStorage.setItem(CAR_SETUPS_KEY, JSON.stringify(setups)); } catch {}
 }

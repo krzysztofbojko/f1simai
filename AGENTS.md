@@ -22,7 +22,8 @@ F1 race simulator with AI drivers: TypeScript, Vite, Three.js. The simulation ru
 ## Rules
 
 - Training, qualifying and the race share every physical condition and mechanic. Do not add switches that turn a mechanic off, and do not make physics depend on `isRaceMode`. Behaviour that differs by session (learning, stress laps, race tactics, yellow flags) belongs outside the vehicle physics.
-- Physics uses a fixed step (1/60 s by default). New state must integrate the same way at 30, 60 and 120 Hz; existing tests check this.
+- Physics uses a fixed step (1/120 s by default). New state must integrate the same way at 30, 60 and 120 Hz; existing tests check this.
+- Anything counted in steps (strides, budgets, buffers, thresholds) is defined per simulated second from `PHYSICS_HZ` (`stepsPer()` in `SimConfig.ts`), never as a literal step count. `scripts/test-physics-rate.mjs` builds the code at 30, 60, 120 and 240 Hz and checks worker compute budgets, the teacher's sample rate and online learning.
 - Simulation code draws from `random()` in `src/math/Random.ts`, never `Math.random()` directly, so seeded runs replay (rendering effects may use `Math.random()`).
 - Code, identifiers and comments are in English. UI strings and the docs are in Polish.
 - When physics changes lap times, add a dated note to `PHYSICS.md` and the compatibility paragraph in `README.md`.

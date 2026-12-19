@@ -15,8 +15,10 @@ import { scoreStep } from './Fitness';
 import { pitCompound, servicePitStop, maybeEnterPitLane, type PitPhase, type PitStopEvent } from './PitStrategy';
 import { planDrive } from './DrivePlanner';
 
-import { createSimConfig, type SimConfig } from './SimConfig';
+import { createSimConfig, PHYSICS_DT, stepsPer, type SimConfig } from './SimConfig';
 export { DEFAULT_STRESS_LAP_SHARE, clampStressShare } from './SimConfig';
+import { DEFAULT_SETUP, aeroFromSetup, limitWingPair, sameSetup, type CarSetup } from './CarSetup';
+export { DEFAULT_SETUP, SETUP_LIMITS, clampSetup, limitWingPair, type CarSetup } from './CarSetup';
 import { NeuralNetwork } from '../ai/NeuralNetwork';
 
 export interface CarControl {
@@ -40,6 +42,10 @@ export interface InterventionCounts {
 }
 
 export const emptyInterventions = (): InterventionCounts => ({ steer: 0, guard: 0, brake: 0, launch: 0, clearance: 0 });
+
+/** Online learning (see `getAIControl`) works per simulated second, so it runs at the same rate at any step rate: a sample every 1/60 s of intervention, a training pass every 0.5 s. */
+const REPLAY_SAMPLE_STEPS = stepsPer(60);
+const ONLINE_TRAIN_STEPS = stepsPer(2);
 
 export interface CheckpointDelta {
   gateIndex: number;    // 0, 1, 2, 3 for CP1, CP2, CP3, CP4
@@ -347,6 +353,9 @@ export class Car {
   public static readonly AXLE_STIFFNESS_REAR = 350000;  // 2 x 130 kN/m + 90 kN/m
   public rideHeightFront = Car.FRH_STATIC;
   public rideHeightRear = Car.RRH_STATIC;
+  private staticRideHeightFront = Car.FRH_STATIC;
+  private staticRideHeightRear = Car.RRH_STATIC;
+  private setupTyreGrip = 1;
   public aeroStall = false;
 
   /**
@@ -427,8 +436,8 @@ export class Car {
     this.rollTransferFront = this.rollTransferRear = 0;
     this.plankForce = this.roadFront = this.roadRear = this.roadTargetFront = this.roadTargetRear = 0;
     this.suspensionForceFront = this.suspensionForceRear = 0;
-    this.rideHeightFront = this.floorHeightFront = Car.FRH_STATIC;
-    this.rideHeightRear = this.floorHeightRear = Car.RRH_STATIC;
+    this.rideHeightFront = this.floorHeightFront = this.staticRideHeightFront;
+    this.rideHeightRear = this.floorHeightRear = this.staticRideHeightRear;
     this.aeroStall = false;
     this.floorStall = this.porpoisingHz = this.bounceWindow = this.bounceCrossings = this.lastHeaveRate = 0;
     this.bounceMin = Infinity; this.bounceMax = -Infinity;
@@ -485,8 +494,8 @@ export class Car {
       const vf = this.heaveRate + a * this.pitchRate + roadRateFront, vr = this.heaveRate - b * this.pitchRate + roadRateRear;
       ff = kf * xf + damper(vf, critF);
       fr = kr * xr + damper(vr, critR);
-      pf = plank(Car.FRH_STATIC - xf, vf);
-      pr = plank(Car.RRH_STATIC - xr, vr);
+      pf = plank(this.staticRideHeightFront - xf, vf);
+      pr = plank(this.staticRideHeightRear - xr, vr);
       this.heaveRate += (downFront + downRear - ff - fr - pf - pr) / ms * h;
       this.pitchRate += (a * (downFront - ff - pf) - b * (downRear - fr - pr) + pitchMoment) / pitchInertia * h;
       this.heave += this.heaveRate * h;
@@ -499,8 +508,8 @@ export class Car {
     const unsprung = (this.totalMass - ms) * ay * this.cogHeight / this.trackWidthMeters;
     this.rollTransferFront = (kRollF * this.roll + cRollF * this.rollRate) / this.trackWidthMeters + unsprung * 0.46;
     this.rollTransferRear = (kRollR * this.roll + cRollR * this.rollRate) / this.trackWidthMeters + unsprung * 0.54;
-    this.rideHeightFront = Car.FRH_STATIC - (this.heave + a * this.pitch + this.roadFront);
-    this.rideHeightRear = Car.RRH_STATIC - (this.heave - b * this.pitch + this.roadRear);
+    this.rideHeightFront = this.staticRideHeightFront - (this.heave + a * this.pitch + this.roadFront);
+    this.rideHeightRear = this.staticRideHeightRear - (this.heave - b * this.pitch + this.roadRear);
     // Bounce frequency: heave-rate reversals over 1 s windows, reported when the body moves > 2 mm.
     if ((this.heaveRate > 0) !== (this.lastHeaveRate > 0)) this.bounceCrossings++;
     this.lastHeaveRate = this.heaveRate;
@@ -760,7 +769,49 @@ export class Car {
   public ersHarvestedLap = 0;
   public ersDeploying = false;
   public readonly maxSteerAngle: number = 0.40; // ~23 degrees
-  public readonly dragCoeff: number = 1.00; // Cd * A [m^2]
+  /** Drag area of the calibrated car (Cd * A, m^2): the baseline `applySetup` scales. */
+  public static readonly BASE_DRAG_COEFF = 1.00;
+  /** Downforce area of the calibrated car (Cl * A, m^2): closed-wing (Z-Mode), about 15% below a 2025 car's ~5. */
+  public static readonly BASE_DOWNFORCE_COEFF = 4.30;
+  /** Cd * A [m^2]; set from the setup by `applySetup`, read by the physics step and the planner. */
+  public dragCoeff: number = Car.BASE_DRAG_COEFF;
+  /** Setup wing contributions, kept separate so the floor ride-height multiplier cannot erase them. */
+  private wingDownforceFront = 0;
+  private wingDownforceRear = 0;
+  private wingDrag = 0;
+  private appliedSetup: CarSetup = DEFAULT_SETUP;
+  /** The setup applied to this car (the default one until `applySetup` is called). */
+  get setup(): Readonly<CarSetup> { return this.appliedSetup; }
+  private brakeBias = Car.BRAKE_BIAS;
+  /**
+   * Applies a setup: invalid or out-of-range settings are clamped (see `clampSetup`), the
+   * coefficients are recomputed from the calibrated baseline, so applying twice never compounds
+   * and the default setup restores the baseline exactly. Per car; other cars are unaffected.
+   * Not for the physics step, which reads only the resulting coefficients. A car on track keeps its
+   * motion: a new static ride height moves the body by the difference. Returns whether anything changed.
+   */
+  applySetup(setup: Partial<CarSetup>): boolean {
+    if (sameSetup(setup, this.appliedSetup)) return false;
+    const next = limitWingPair(setup);
+    if (sameSetup(next, this.appliedSetup)) return false;
+    this.appliedSetup = Object.freeze(next);
+    const aero = aeroFromSetup(this.appliedSetup);
+    this.downforceCoeff = Car.BASE_DOWNFORCE_COEFF * aero.downforceScale;
+    this.dragCoeff = Car.BASE_DRAG_COEFF * aero.dragScale;
+    this.wingDownforceFront = Car.BASE_DOWNFORCE_COEFF * aero.frontDownforce;
+    this.wingDownforceRear = Car.BASE_DOWNFORCE_COEFF * aero.rearDownforce;
+    this.wingDrag = Car.BASE_DRAG_COEFF * (aero.dragScale - 1);
+    this.brakeBias = this.appliedSetup.brakeBias;
+    this.setupTyreGrip = this.appliedSetup.tyreGrip;
+    const front = this.appliedSetup.frontRideHeightMm / 1000, rear = this.appliedSetup.rearRideHeightMm / 1000;
+    this.rideHeightFront = front - (this.staticRideHeightFront - this.rideHeightFront);
+    this.rideHeightRear = rear - (this.staticRideHeightRear - this.rideHeightRear);
+    this.floorHeightFront = Math.max(0, front - (this.staticRideHeightFront - this.floorHeightFront));
+    this.floorHeightRear = Math.max(0, rear - (this.staticRideHeightRear - this.floorHeightRear));
+    this.staticRideHeightFront = front;
+    this.staticRideHeightRear = rear;
+    return true;
+  }
   /** Air density at the calibrated reference weather (25 deg C, sea level), kg/m^3. */
   public static readonly AIR_DENSITY_REF = 1.225;
   /**
@@ -768,7 +819,7 @@ export class Car {
    * AIR_DENSITY_REF at 25 deg C: cold air gives more downforce and drag, hot air less.
    */
   get airDensity(): number { return Car.AIR_DENSITY_REF * (273.15 + Car.TYRE_AMBIENT) / (273.15 + Car.config.weather.airTemp); }
-  public readonly downforceCoeff: number = 4.30; // Cl * A [m^2]: closed-wing (Z-Mode) downforce, about 15% below a 2025 car's ~5
+  public downforceCoeff: number = Car.BASE_DOWNFORCE_COEFF; // Cl * A [m^2]; see `applySetup`
   public readonly baseTireGrip: number = 1.85; // Peak friction coefficient mu
 
   // Organic Performance Variations
@@ -936,7 +987,7 @@ export class Car {
   public lapIncident = false;
   /** Smoothed spare grip in the current corner (0..1), see PLAN_PUSH_MAX. */
   public cornerPush = 0;
-  public lastStepDt = 1 / 60;
+  public lastStepDt = PHYSICS_DT;
   public lineSearchSeed = this.id % 5;
   public lineSearchByPressure = new Map<number, LineSearch>();
   /** Learned racing line (sensor-driven network); falls back to `lineSearch` when absent. */
@@ -1320,8 +1371,8 @@ export class Car {
   get tyreGripTempRear(): number { return Car.TYRE_SURFACE_GRIP_SHARE * this.tyreSurfaceTempRear + (1 - Car.TYRE_SURFACE_GRIP_SHARE) * this.tyreTempRear; }
 
   /** Grip the planner can expect from the current tyres. */
-  get tyreGripFront(): number { return Car.tyreGrip(this.tyreGripTempFront, this.tyreWearFront, this.tyreCompound, this.wetness); }
-  get tyreGripRear(): number { return Car.tyreGrip(this.tyreGripTempRear, this.tyreWearRear, this.tyreCompound, this.wetness); }
+  get tyreGripFront(): number { return this.setupTyreGrip * Car.tyreGrip(this.tyreGripTempFront, this.tyreWearFront, this.tyreCompound, this.wetness); }
+  get tyreGripRear(): number { return this.setupTyreGrip * Car.tyreGrip(this.tyreGripTempRear, this.tyreWearRear, this.tyreCompound, this.wetness); }
 
   /** Sets both layers of a tyre set (a fresh set, a restored state); the rear defaults to the front. */
   setTyreTemps(front: number, rear = front): void {
@@ -1446,13 +1497,13 @@ export class Car {
     // guardian had to intervene (DAgger-style); free driving is left to selection.
     if (_enableLearning && intervened && !plan.offRoad && !this.pressureLearningBlocked && !plan.pushing && !this.incidentActive && this.recoveryTimer <= 0) {
       this.replayStepTimer++;
-      this.replayBuffer.push({
+      if (this.replayStepTimer % REPLAY_SAMPLE_STEPS === 0) this.replayBuffer.push({
         inputs: plan.inputs,
         targets: [plan.idealSteer, expert.throttle, expert.brake],
         reward: this.speedKmh,
       });
       if (this.replayBuffer.length > 50) this.replayBuffer.shift();
-      if (this.replayStepTimer % 30 === 0 && this.replayBuffer.length >= 6 && this.brain) {
+      if (this.replayStepTimer % ONLINE_TRAIN_STEPS === 0 && this.replayBuffer.length >= 6 && this.brain) {
         for (const sample of this.replayBuffer.slice(-3)) {
           this.brain.train(sample.inputs, encodeDriverTargets(sample.targets), 0.004);
         }
@@ -1614,7 +1665,7 @@ export class Car {
       && Math.abs(this.lateralG) < Car.ACTIVE_AERO_MAX_LATERAL_G && this.wetness < Car.ACTIVE_AERO_MAX_WETNESS && !this.isPitting;
     const wingTime = wingsOpen ? Car.ACTIVE_AERO_OPEN : Car.ACTIVE_AERO_CLOSE;
     this.activeAero += ((wingsOpen ? 1 : 0) - this.activeAero) * (1 - Math.exp(-dt / wingTime));
-    let downforceMag = 0.5 * this.airDensity * this.downforceCoeff * (1 - Car.ACTIVE_AERO_DOWNFORCE_CUT * this.activeAero) * (1 - 0.35 * this.damage) * (airSpeed * airSpeed) * (1 - crosswindLoss);
+    let downforceMag = 0.5 * this.airDensity * (this.downforceCoeff - this.wingDownforceFront - this.wingDownforceRear) * (1 - Car.ACTIVE_AERO_DOWNFORCE_CUT * this.activeAero) * (1 - 0.35 * this.damage) * (airSpeed * airSpeed) * (1 - crosswindLoss);
     // The floor works at the height its airflow sees; the body then moves under that load. Its
     // flow stalls and reattaches with hysteresis, which can set up porpoising near the stall height.
     const low = this.floorStall > 0.5
@@ -1630,7 +1681,11 @@ export class Car {
     // A crosswind stalls the front wing first: 60% of its loss comes off the front axle.
     const crosswindFrontShift = crosswindLoss > 0 ? 0.14 * downforceMag * crosswindLoss / (1 - crosswindLoss) : 0;
     const aeroFront = downforceMag * Car.aeroBalance(this.floorHeightFront, this.floorHeightRear) - 0.14 * wakeLostDownforce - crosswindFrontShift;
-    this.stepSuspension(dt, aeroFront, downforceMag - aeroFront, this.longitudinalG * Car.GRAVITY, this.lateralG * Car.GRAVITY);
+    const wingAir = 0.5 * this.airDensity * (1 - Car.ACTIVE_AERO_DOWNFORCE_CUT * this.activeAero) * (1 - 0.35 * this.damage) * (airSpeed * airSpeed);
+    const frontLoss = 0.60 / Car.AERO_BALANCE, rearLoss = 0.40 / (1 - Car.AERO_BALANCE), wakeLoss = 1 - this.wakeDownforce;
+    const wingFront = wingAir * this.wingDownforceFront * Math.max(0, 1 - frontLoss * crosswindLoss) * Math.max(0, 1 - frontLoss * wakeLoss);
+    const wingRear = wingAir * this.wingDownforceRear * Math.max(0, 1 - rearLoss * crosswindLoss) * Math.max(0, 1 - rearLoss * wakeLoss);
+    this.stepSuspension(dt, aeroFront + wingFront, downforceMag - aeroFront + wingRear, this.longitudinalG * Car.GRAVITY, this.lateralG * Car.GRAVITY);
 
     // Aerodynamic drag opposes the velocity relative to the air (a headwind costs top speed,
     // a tailwind adds it); plank friction scrubs along the road against the motion. A crosswind
@@ -1639,7 +1694,9 @@ export class Car {
     // Induced drag: part of the drag comes with the floor's downforce, so it follows the ride height
     // and falls when the floor stalls.
     const inducedDrag = 1 + Car.INDUCED_DRAG_SHARE * (floorLift - 1);
-    const aeroDrag = 0.5 * this.airDensity * this.dragCoeff * (1 - Car.ACTIVE_AERO_DRAG_CUT * this.activeAero) * inducedDrag * this.lapDragFactor * this.wakeDrag * (1 + 0.15 * this.damage) * airSpeed * airSpeed;
+    const wingsCut = 1 - Car.ACTIVE_AERO_DRAG_CUT * this.activeAero;
+    const aeroDrag = 0.5 * this.airDensity * (this.dragCoeff - this.wingDrag) * wingsCut * inducedDrag * this.lapDragFactor * this.wakeDrag * (1 + 0.15 * this.damage) * airSpeed * airSpeed
+      + 0.5 * this.airDensity * this.wingDrag * wingsCut * this.lapDragFactor * this.wakeDrag * (1 + 0.15 * this.damage) * airSpeed * airSpeed;
     const aeroScale = airSpeed > 0 ? Math.min(aeroDrag / airSpeed, currentMass / dt) : 0;
     const plankScale = speedMag > 0 ? Math.min(plankDrag / speedMag, currentMass / dt) : 0;
     const sideForce = 0.5 * this.airDensity * Car.SIDE_FORCE_AREA * airSpeed * windLat;
@@ -1729,8 +1786,8 @@ export class Car {
     // The discs turn the pedal into torque by their temperature; torque beyond what the tyre can
     // transmit (by more than LOCK_MARGIN) locks the axle, which then slides at LOCKED_GRIP.
     const airTemp = Car.config.weather.airTemp;
-    const torqueFront = brakeDemand * Car.BRAKE_BIAS * Car.brakeEfficiency(this.brakeTempFront, airTemp);
-    const torqueRear = brakeDemand * (1 - Car.BRAKE_BIAS); // brake-by-wire meets the rear target
+    const torqueFront = brakeDemand * this.brakeBias * Car.brakeEfficiency(this.brakeTempFront, airTemp);
+    const torqueRear = brakeDemand * (1 - this.brakeBias); // brake-by-wire meets the rear target
     const roomFront = Math.max(0, frontBrakeLimit - rollingFront), roomRear = Math.max(0, rearBrakeLimit - rollingRear);
     // What each tyre can transmit along the road on its friction circle, with the lateral force it carries.
     const gripAlong = (limit: number, lateral: number, rollingForce: number) => Math.max(0, Math.sqrt(Math.max(0, limit * limit - lateral * lateral)) - rollingForce);

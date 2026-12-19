@@ -14,12 +14,13 @@ import { MotionInterpolator } from './rendering/MotionInterpolator';
 import type { CameraMode } from './rendering/three/Cameras';
 import { HudCharts } from './rendering/HudCharts';
 import { hydrateIcons, setControlContent } from './ui/icons';
-import { SimBridge, loadCarCount, type ComputeProfile, type TopologySpecifier } from './workers/SimBridge';
+import { SimBridge, loadCarCount, loadCarSetups, saveCarSetups, type ComputeProfile, type TopologySpecifier } from './workers/SimBridge';
 import type { SimSnapshot } from './workers/sim.worker';
 import { SnapshotSync, type SyncTarget } from './ui/SnapshotSync';
 import { RaceUI, type RaceUIHost } from './ui/RaceUI';
 import { InputController } from './ui/InputController';
 import { LearningPanel } from './ui/LearningPanel';
+import { SetupPanel } from './ui/SetupPanel';
 import { formatLapTime } from './ui/format';
 import realTrackIndex from '../tracks/index.json';
 
@@ -99,6 +100,7 @@ class App {
   private readonly raceUI: RaceUI;
   private readonly input: InputController;
   private learningPanel!: LearningPanel;
+  private setupPanel!: SetupPanel;
   /** The page state the snapshots update and the race screens read. */
   private readonly page: SyncTarget & RaceUIHost;
 
@@ -280,6 +282,12 @@ class App {
 
   private setupUIEvents(): void {
     const canvas = this.canvas;
+
+    this.setupPanel = new SetupPanel(Population.F1_TEAMS, loadCarSetups(), (color, setup, setups) => {
+      saveCarSetups(setups);
+      this.bridge.setCarSetup(color, setup);
+    });
+    document.getElementById('btn-open-setup')?.addEventListener('click', () => this.setupPanel.open(this.selectedCar?.color));
 
     const cameras = this.renderer.cameras;
     document.getElementById('btn-zoom-in')!.addEventListener('click', () => cameras.zoomAt(1.25));
@@ -1596,6 +1604,8 @@ class App {
         brainTag.textContent = 'LIDER';
       }
     }
+
+    this.setupPanel.follow(this.selectedCar?.color);
 
     // Update selection banner
     const selectionBanner = document.getElementById('selection-banner');

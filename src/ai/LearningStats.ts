@@ -1,4 +1,5 @@
 import { emptyInterventions, type Car, type InterventionCounts } from '../physics/Car';
+import { PHYSICS_HZ } from '../physics/SimConfig';
 import type { NeuralNetwork } from './NeuralNetwork';
 import type { Population } from './Population';
 import { teamRating } from './TeamRating';
@@ -389,7 +390,7 @@ export class LearningStats {
         lapsSincePB: record?.stagnationCounter ?? 0,
         mutationRate: record?.currentMutationRate ?? population.mutationRate,
         exploring: car.explorationTrial,
-        interventionRate: car.aiSteps >= 600 ? car.aiInterventions / car.aiSteps : this.lastRateByColor.get(car.color) ?? (car.aiSteps ? car.aiInterventions / car.aiSteps : null),
+        interventionRate: car.aiSteps >= 10 * PHYSICS_HZ ? car.aiInterventions / car.aiSteps : this.lastRateByColor.get(car.color) ?? (car.aiSteps ? car.aiInterventions / car.aiSteps : null),
         paceMargin: car.pace.margin,
         paceRange: car.pace.range(),
         lineBest: typeof lineBest === 'number' && Number.isFinite(lineBest) ? lineBest : null,

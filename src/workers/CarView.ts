@@ -51,6 +51,7 @@ export interface CarView {
   tyreWearFront: number;
   tyreWearRear: number;
   tyreCompound: TyreCompound;
+  setup: Car['setup'];
   brakeTempFront: number;
   brakeTempRear: number;
   wheelLockFront: boolean;
@@ -143,6 +144,7 @@ export function toCarView(car: Car, ctrl?: CarControl, isHeadless: boolean = fal
     tyreWearFront: Math.round(car.tyreWearFront * 1000) / 1000,
     tyreWearRear: Math.round(car.tyreWearRear * 1000) / 1000,
     tyreCompound: car.tyreCompound,
+    setup: { ...car.setup },
     brakeTempFront: Math.round(car.brakeTempFront),
     brakeTempRear: Math.round(car.brakeTempRear),
     wheelLockFront: car.wheelLockFront,
@@ -227,6 +229,8 @@ export function applyCarView(car: Car, view: CarView): void {
   car.ersEnergy = (view.ersSoc ?? 0.85) * Car.ERS_CAPACITY;
   car.gear = view.gear ?? 1;
   car.engineRpm = view.engineRpm ?? Car.IDLE_RPM;
+  // Before the ride heights: a changed setup moves them to its own static values.
+  car.applySetup(view.setup ?? {});
   car.rideHeightFront = (view.rideHeightFront ?? 30) / 1000;
   car.rideHeightRear = (view.rideHeightRear ?? 55) / 1000;
   car.aeroStall = !!view.aeroStall;

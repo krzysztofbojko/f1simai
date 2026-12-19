@@ -6,7 +6,8 @@ import { normalizePressure } from '../ai/DriverPressure';
 import { SerializedTrack, deserializeTrack, exportDriver, mergeBetterDrivers } from '../ai/Islands';
 import { Track } from '../track/Track';
 import { Car } from '../physics/Car';
-import { clampStressShare } from '../physics/SimConfig';
+import type { CarSetups } from '../physics/CarSetup';
+import { clampStressShare, PHYSICS_DT } from '../physics/SimConfig';
 import { Weather, isWeatherScenario } from '../physics/Weather';
 
 export interface IslandSetup {
@@ -22,13 +23,15 @@ export interface IslandSetup {
   drivers: any[];
   /** Cars in the main field: an island trains in the same traffic. */
   carCount: number;
+  /** Setups of the main field's cars: laps on another setup would not be comparable. */
+  carSetups: CarSetups;
   weatherScenario: string;
   weatherSeed: number;
 }
 
 /** Simulated seconds between model exchanges with the main worker. */
 const EXCHANGE_SECONDS = 30;
-const DT = 1 / 60;
+const DT = PHYSICS_DT;
 /** Each slice yields to the message queue, so pause and new tracks apply promptly. */
 const SLICE_MS = 50;
 
@@ -75,7 +78,7 @@ self.onmessage = (e: MessageEvent) => {
       const setup = data as IslandSetup;
       track = deserializeTrack(setup.track);
       population = Population.create(track, { rayCount: setup.rayCount, topology: setup.topology,
-        driverPressure: setup.driverPressure, mutationRate: setup.mutationRate, startingFuelKg: setup.startingFuelKg, carCount: setup.carCount });
+        driverPressure: setup.driverPressure, mutationRate: setup.mutationRate, startingFuelKg: setup.startingFuelKg, carCount: setup.carCount, carSetups: setup.carSetups });
       Car.config.stressLapShare = clampStressShare(setup.stressLapShare);
       weather.reset(isWeatherScenario(setup.weatherScenario) ? setup.weatherScenario : 'sunny', setup.weatherSeed);
       population.setConditions(weather.conditions);
@@ -90,6 +93,7 @@ self.onmessage = (e: MessageEvent) => {
       population.setDriverPressure(normalizePressure(data.driverPressure));
       population.mutationRate = data.mutationRate;
       population.startingFuelKg = data.startingFuelKg;
+      population.setCarSetups(data.carSetups);
       Car.config.stressLapShare = clampStressShare(data.stressLapShare);
       if (isWeatherScenario(data.weatherScenario) && data.weatherScenario !== weather.scenario) {
         weather.reset(data.weatherScenario, (Math.random() * 0x7fffffff) | 0);

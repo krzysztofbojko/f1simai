@@ -313,6 +313,7 @@
               </div>
               <div class="selection-banner-actions">
                 <button class="selection-action-btn accent" id="btn-takeover-driver" title="Przejmij kontrolę nad tym bolidem (WASD)">Prowadź bolid (WASD)</button>
+                <button class="selection-action-btn" id="btn-open-setup" title="Skrzydła, hamulce, opony i zawieszenie tego bolidu">Ustawienia bolidu</button>
                 <button class="selection-action-btn" id="btn-reset-selected-brain" title="Zresetuj sieć AI wybranego kierowcy">Zresetuj AI</button>
                 <button class="selection-clear-btn" id="btn-clear-selection" title="Wróć do śledzenia lidera"><span data-icon="close"></span><span>Śledź lidera</span></button>
               </div>
@@ -507,10 +508,10 @@
                 <div class="setting-row">
                   <label for="select-compute-profile">Profil mocy obliczeniowej</label>
                   <select id="select-compute-profile" class="f1-select">
-                    <option value="eco">Eco (Oszczędny / 30 Hz)</option>
-                    <option value="balanced" selected>Balanced (Standard / 60 Hz)</option>
-                    <option value="performance">Performance (5x / 30 Hz)</option>
-                    <option value="turbo">Turbo (Headless / 50x / 5 Hz)</option>
+                    <option value="eco">Eco (oszczędny / fizyka 120 Hz)</option>
+                    <option value="balanced" selected>Balanced (standard / fizyka 120 Hz)</option>
+                    <option value="performance">Performance (5× / fizyka 120 Hz)</option>
+                    <option value="turbo">Turbo (bez obrazu / 50× / statystyki 5 Hz)</option>
                   </select>
                 </div>
                 <div class="setting-row">
@@ -540,7 +541,7 @@
             </details>
 
             <details class="settings-section">
-              <summary>Bolid i kierowcy</summary>
+              <summary>Ustawienia bolidów i kierowcy</summary>
               <div class="settings-body">
                 <div class="setting-row">
                   <label for="slider-fuel">Paliwo początkowe <span id="val-fuel">105</span> kg (bak: 110 kg)</label>
@@ -550,6 +551,40 @@
                   <label for="slider-driver-pressure">Presja kierowców <span id="val-driver-pressure">0 · Zrównoważona</span></label>
                   <input type="range" id="slider-driver-pressure" min="-10" max="10" step="1" value="0" />
                   <small>−10 spokojnie · 0 standard · +10 na granicy</small>
+                </div>
+                <div class="setup-panel" id="setup-panel" role="group" aria-labelledby="setup-title">
+                  <h4 id="setup-title">Ustawienia wybranego bolidu</h4>
+                  <div class="setting-row">
+                    <label for="setup-driver">Kierowca</label>
+                    <select id="setup-driver" class="f1-select"></select>
+                  </div>
+                  <div class="setting-row">
+                    <label for="setup-front-wing">Skrzydło przednie <span id="setup-front-wing-value">0%</span></label>
+                    <input id="setup-front-wing" type="range" min="-100" max="100" step="25" value="0" />
+                  </div>
+                  <div class="setting-row">
+                    <label for="setup-rear-wing">Skrzydło tylne <span id="setup-rear-wing-value">0%</span></label>
+                    <input id="setup-rear-wing" type="range" min="-100" max="100" step="25" value="0" />
+                    <small>W lewo: szybciej na prostych. W prawo: lepiej w zakrętach i przy hamowaniu. Przednie nie może być mocniejsze od tylnego, więc drugi suwak przesuwa się razem z nim.</small>
+                  </div>
+                  <div class="setting-row">
+                    <label for="setup-brake-bias">Siła hamowania na przód <span id="setup-brake-bias-value">60%</span></label>
+                    <input id="setup-brake-bias" type="range" min="55" max="65" step="1" value="60" />
+                  </div>
+                  <div class="setting-row">
+                    <label for="setup-tyre-grip">Przyczepność opon <span id="setup-tyre-grip-value">100%</span></label>
+                    <input id="setup-tyre-grip" type="range" min="97" max="103" step="1" value="100" />
+                  </div>
+                  <div class="setting-row">
+                    <label for="setup-frh">Prześwit z przodu <span id="setup-frh-value">30 mm</span></label>
+                    <input id="setup-frh" type="range" min="25" max="40" step="1" value="30" />
+                  </div>
+                  <div class="setting-row">
+                    <label for="setup-rrh">Prześwit z tyłu <span id="setup-rrh-value">55 mm</span></label>
+                    <input id="setup-rrh" type="range" min="45" max="65" step="1" value="55" />
+                  </div>
+                  <button id="setup-reset" class="f1-btn small" type="button"><span data-icon="refresh"></span><span>Przywróć standard</span></button>
+                  <small>Zmiana działa od razu i zostaje po odświeżeniu strony. Stare rekordy pochodzą z poprzednich ustawień: „Resetuj czasy” zaczyna pomiar od nowa.</small>
                 </div>
               </div>
             </details>

@@ -1,10 +1,15 @@
 import { Car, driverInputCount, encodeDriverTargets } from '../physics/Car';
+import { PHYSICS_DT, PHYSICS_HZ, stepsPer } from '../physics/SimConfig';
 import { Presets } from '../track/Presets';
 import { Track } from '../track/Track';
 import { NeuralNetwork, type TopologySpecifier } from './NeuralNetwork';
 import { LINE_EXTRA_INPUTS, lineInputs } from './LineNet';
 
 interface Sample { inputs: number[]; targets: number[] }
+
+/** The teacher's samples are taken per simulated second: 20 driver samples and 10 line samples, at any step rate. */
+const DRIVER_SAMPLE_STEPS = stepsPer(20);
+const LINE_SAMPLE_STEPS = stepsPer(10);
 
 const cache = new WeakMap<Track, Map<string, NeuralNetwork>>();
 const lineCache = new WeakMap<Track, Map<number, NeuralNetwork>>();
@@ -40,7 +45,7 @@ export function collectExpertSamples(track: Track, rayCount: number, seconds: nu
     car.tyreWearFront = random() * 0.6; car.tyreWearRear = random() * 0.6;
   };
   car.updateDimensionsForTrackWidth(track.width);
-  const dt = 1 / 60;
+  const dt = PHYSICS_DT;
   let disturbance = 0, disturbanceLeft = 0, nextCheck = 0, offsetTarget = 0, nextOffset = 0;
   // The teacher also drives off the racing line (as in traffic), so the network sees those states.
   const offsetLimit = Math.min(2.5, Math.max(0, track.width / 2 - 2));
@@ -56,13 +61,13 @@ export function collectExpertSamples(track: Track, rayCount: number, seconds: nu
     car.isRaceMode = true;
     scrambleState();
   };
-  for (let step = 0; step < seconds * 60; step++) {
+  for (let step = 0; step < seconds * PHYSICS_HZ; step++) {
     if (!car.isAlive) { respawn(); continue; }
     if (car.fuelKg < 15) car.fuelKg = 60;
-    if (step % 1200 === 600) scrambleState();
+    if (step % (20 * PHYSICS_HZ) === 10 * PHYSICS_HZ) scrambleState();
     car.wantsToPit = false;
     if (step >= nextOffset) {
-      nextOffset = step + 120 + Math.floor(random() * 360);
+      nextOffset = step + 2 * PHYSICS_HZ + Math.floor(random() * 6 * PHYSICS_HZ);
       offsetTarget = random() < .3 ? 0 : (random() * 2 - 1) * offsetLimit;
     }
     const here = track.sampleSurface(car.pos), shift = car.raceLineOffset - car.raceLineBaseline;
@@ -73,13 +78,13 @@ export function collectExpertSamples(track: Track, rayCount: number, seconds: nu
     car.updateSensors(track);
     const plan = car.planDrive(track);
     // The line network starts on the racing line: no shift anywhere until evolution finds a faster one.
-    if (lineSamples && step % 6 === 0) lineSamples.push({ inputs: lineInputs(track, car), targets: [0] });
-    if (step % 3 === 0) {
+    if (lineSamples && step % LINE_SAMPLE_STEPS === 0) lineSamples.push({ inputs: lineInputs(track, car), targets: [0] });
+    if (step % DRIVER_SAMPLE_STEPS === 0) {
       samples.push({ inputs: plan.inputs, targets: [...encodeDriverTargets([plan.idealSteer, plan.expert.throttle, plan.expert.brake])] });
     }
     if (disturbanceLeft <= 0 && step >= nextCheck) {
-      nextCheck = step + 60 + Math.floor(random() * 240);
-      disturbanceLeft = 15 + Math.floor(random() * 30);
+      nextCheck = step + PHYSICS_HZ + Math.floor(random() * 4 * PHYSICS_HZ);
+      disturbanceLeft = 0.25 * PHYSICS_HZ + Math.floor(random() * 0.5 * PHYSICS_HZ);
       disturbance = (random() < .5 ? -1 : 1) * (.05 + random() * .35);
     }
     const control = { ...plan.expert };

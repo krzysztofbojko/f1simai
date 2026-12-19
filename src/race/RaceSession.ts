@@ -5,6 +5,7 @@ import type { Weather } from '../physics/Weather';
 import { startingDryCompound, weatherCompound, type TyreCompound } from '../physics/Tyres';
 import { Qualifying, type QualifyingPhase, type QualifyingStanding } from './Qualifying';
 import { FUEL_MARGIN, FUEL_PER_METRE, FUEL_RESERVE_KG, planRaceFuel } from './RaceFuel';
+import { PHYSICS_DT } from '../physics/SimConfig';
 
 export type RaceState = 'IDLE' | 'QUALIFYING' | 'QUALI_FINISHED' | 'GRID_START' | 'RACING' | 'FINISHED';
 
@@ -119,7 +120,7 @@ export class RaceSession {
   fastestPitStop: FastestPitStop | null = null;
 
   private startTimer = 0;
-  private lastDt = 1 / 60;
+  private lastDt = PHYSICS_DT;
   /** Seconds since the chequered flag. */
   private chequeredTime = 0;
   /** Race clock when the winner crossed the line; cars crossing it before that still have a lap to go. */

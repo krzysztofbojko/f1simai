@@ -23,7 +23,7 @@ try {
   const weather = new Weather('sunny', 7);
   const session = new RaceSession({ population, track, weather, playerCar: null, manualCarColor: null });
   population.onLapCompleted = (car, event) => session.onLapCompleted(car, event);
-  const DT = 1 / 60;
+  const DT = 1 / 120;
   const step = () => {
     const phase = session.beforeStep(DT);
     if (phase !== 'run') return phase;
@@ -96,7 +96,7 @@ try {
   // The two-compound rule already met: a mandatory stop on this lap would end in the pit lane at the timeout.
   for (const car of population.cars) { car.raceLapsCompleted = 9; car.usedCompounds.add('medium').add('hard'); }
   let steps = 0;
-  while (session.state === 'RACING' && steps < 60 * 400) { step(); steps++; }
+  while (session.state === 'RACING' && steps < 120 * 400) { step(); steps++; }
   assert.equal(session.state, 'FINISHED', 'the race ends');
   const field = population.cars;
   const flagTime = Math.min(...field.filter(car => car.raceLapsCompleted >= 10).map(car => car.totalRaceTime));

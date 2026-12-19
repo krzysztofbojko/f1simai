@@ -60,13 +60,13 @@ try {
  a.brain=NeuralNetwork.createTrainedDriverNetwork(25);a.currentCheckpointIdx=2;b.currentCheckpointIdx=2;
  a.mistakesEnabled=false;b.mistakesEnabled=false;
  let passed=false,maxOffset=0;
- for(let step=0;step<1200;step++) {
-   updateRaceSafety([a,b],circuit);planRaceLine(a,[a,b],circuit,1/60);
+ for(let step=0;step<2400;step++) {
+   updateRaceSafety([a,b],circuit);planRaceLine(a,[a,b],circuit,1/120);
    a.updateSensors(circuit);
    const motion=captureMotion([a,b]);
-   a.updatePhysics(avoidTraffic(a,[a,b],a.getAIControl(circuit),circuit),1/60,circuit);
+   a.updatePhysics(avoidTraffic(a,[a,b],a.getAIControl(circuit),circuit),1/120,circuit);
    // Pace car follows the straight at 18 m/s; the attacking car uses actual physics.
-   b.prevPos=b.pos.clone();b.pos.x+=18/60;
+   b.prevPos=b.pos.clone();b.pos.x+=18/120;
    resolveTraffic([a,b],motion);
    maxOffset=Math.max(maxOffset,Math.abs(a.pos.y));
    assert.ok(a.isAlive&&b.isAlive,'overtaking caused a collision');
@@ -94,7 +94,8 @@ try {
  const [trainingRear,trainingFront]=training.cars;
  for(const c of training.cars) {c.reset(new Vector2(150,0),0,true,2);c.isManual=true;c.manualControl={throttle:0,brake:0,steer:0};}
  trainingFront.pos=new Vector2(156.2,0);trainingRear.vel=new Vector2(60,0);trainingRear.speed=60;
- training.update(1/60,circuit);
+ // Two 1/120 s steps cover the 1 m closing distance of the former single 1/60 s step.
+ for(let step=0;step<2;step++)training.update(1/120,circuit);
  assert.equal(trainingRear.eliminationReason,'car');assert.equal(trainingFront.eliminationReason,'car');
  assert.equal(trainingRear.length,5.5);assert.equal(trainingRear.width,1.9);
  assert.deepEqual(Car.getDimensionsForTrackWidth(14),{length:5.5,width:1.9,effectiveTrackWidth:14});
@@ -102,52 +103,52 @@ try {
  const slot=circuit.getGridSlot(0);
  trainingFront.isAlive=true;trainingFront.pos=slot.pos.clone();trainingFront.vel.set(0,0);trainingFront.speed=0;
  trainingRear.respawnTimer=0;trainingRear.wreckRemoved=true;
- training.update(1/60,circuit);
+ training.update(1/120,circuit);
  assert.equal(trainingRear.isAlive,true,'an occupied own slot blocked the respawn');
  assert.ok(trainingRear.pos.dist(trainingFront.pos)>6,'respawn placed a car in an occupied slot');
  // Nor in the path of a car about to pass the slot: a standstill respawn there is a rear-end crash.
  trainingRear.isAlive=false;trainingRear.respawnTimer=0;trainingRear.wreckRemoved=true;
  trainingFront.pos=slot.pos.sub(Vector2.fromAngle(slot.heading).mul(40));trainingFront.heading=slot.heading;trainingFront.vel=Vector2.fromAngle(slot.heading).mul(50);trainingFront.speed=50;
- training.update(1/60,circuit);
+ training.update(1/120,circuit);
  if(trainingRear.isAlive){const ahead=gap(circuit,trainingFront.pos,trainingRear.pos);assert.ok(!(ahead>0&&ahead<6+50*3),`respawn ${ahead.toFixed(1)} m ahead of a car at 50 m/s`);}
  // Wrecks produce a local yellow and are cleared after a fixed time (WRECK_CLEAR_SECONDS).
  a=car(150,0,35);b=car(190,0,0);b.isAlive=false;b.eliminationReason='car';
  updateRaceSafety([a,b],circuit);assert.equal(a.yellowFlag,true);assert.equal(b.wreckAge,0);
- planRaceLine(a,[a,b],circuit,1/60);assert.notEqual(a.raceLineOffset,0,'yellow flag must allow bypassing a wreck');assert.equal(a.overtakingTargetName,'');
+ planRaceLine(a,[a,b],circuit,1/120);assert.notEqual(a.raceLineOffset,0,'yellow flag must allow bypassing a wreck');assert.equal(a.overtakingTargetName,'');
  ctrl=avoidTraffic(a,[a,b],{throttle:1,brake:0,steer:0});assert.equal(ctrl.throttle,0);assert.ok(ctrl.brake>0);
- const rival=car(172,3,20);planRaceLine(a,[a,rival,b],circuit,1/60);assert.equal(a.overtakingTargetName,'','live overtaking under yellow');
+ const rival=car(172,3,20);planRaceLine(a,[a,rival,b],circuit,1/120);assert.equal(a.overtakingTargetName,'','live overtaking under yellow');
  const far=car(400,0,20);updateRaceSafety([a,b,far],circuit);assert.equal(far.yellowFlag,false,'yellow must stay local');
  // A wreck deep in the runoff is no hazard to the field; one at the edge still is.
  for(const [beyond,yellow] of [[YELLOW_EDGE_MARGIN+5,false],[YELLOW_EDGE_MARGIN-2,true]]){const runoffWreck=car(190,circuit.width/2+beyond,0);runoffWreck.isAlive=false;runoffWreck.eliminationReason='stuck';const passer=car(150,0,35);updateRaceSafety([passer,runoffWreck],circuit);assert.equal(passer.yellowFlag,yellow,`yellow for a wreck ${beyond} m beyond the edge`);}
- for(let t=0;t<14.9*60;t++)updateRaceSafety([a,b],circuit,1/60);assert.equal(b.wreckRemoved,false,'wreck stays until the marshals arrive');
- for(let t=0;t<0.2*60;t++)updateRaceSafety([a,b],circuit,1/60);assert.equal(b.wreckRemoved,true,'wreck cleared after about 15 s');assert.equal(a.yellowFlag,false);
+ for(let t=0;t<14.9*120;t++)updateRaceSafety([a,b],circuit,1/120);assert.equal(b.wreckRemoved,false,'wreck stays until the marshals arrive');
+ for(let t=0;t<0.2*120;t++)updateRaceSafety([a,b],circuit,1/120);assert.equal(b.wreckRemoved,true,'wreck cleared after about 15 s');assert.equal(a.yellowFlag,false);
  const after=avoidTraffic(a,[a,b],{throttle:1,brake:0,steer:0});assert.equal(after.brake,0,'removed wreck remains an obstacle');
  // Both overtaking corridors occupied: wait instead of cutting into another car.
  const waiting=car(150,0,25), slow=car(172,0,18), left=car(160,3.2,18), right=car(160,-3.2,18);
- planRaceLine(waiting,[waiting,slow,left,right],circuit,1/60);
+ planRaceLine(waiting,[waiting,slow,left,right],circuit,1/120);
  assert.equal(waiting.raceLineOffset,0);assert.equal(waiting.overtakingTargetName,'');
  // A rival that pulls away ends the pass (here one the car pulled out of the tow for on the straight): the car does not hold a lane beside a car far up the road.
  const chaser=car(150,0,25), quick=car(165,0,18);quick.driverName='Quick';
- planRaceLine(chaser,[chaser,quick],circuit,1/60);assert.equal(chaser.overtakingTargetName,'Quick','a faster car closing in starts a pass');
- quick.pos=new Vector2(150+PASS_ABANDON+10,0);planRaceLine(chaser,[chaser,quick],circuit,1/60);assert.equal(chaser.overtakingTargetName,'','a pass on a rival that pulled away is given up');
+ planRaceLine(chaser,[chaser,quick],circuit,1/120);assert.equal(chaser.overtakingTargetName,'Quick','a faster car closing in starts a pass');
+ quick.pos=new Vector2(150+PASS_ABANDON+10,0);planRaceLine(chaser,[chaser,quick],circuit,1/120);assert.equal(chaser.overtakingTargetName,'','a pass on a rival that pulled away is given up');
  // Future lane reservations behind the queue leader cannot deadlock a wreck bypass.
  const queueLeader=car(150,0),follower=car(140,0),queueWreck=car(180,0),occupiedLeft=car(165,-3.2);
  queueLeader.yellowFlag=follower.yellowFlag=true;queueWreck.isAlive=false;
- planRaceLine(follower,[follower,queueWreck],circuit,1/60);
+ planRaceLine(follower,[follower,queueWreck],circuit,1/120);
  assert.ok(follower.raceLineOffset>0);
- planRaceLine(queueLeader,[queueLeader,follower,queueWreck,occupiedLeft],circuit,1/60);
+ planRaceLine(queueLeader,[queueLeader,follower,queueWreck,occupiedLeft],circuit,1/120);
  assert.ok(queueLeader.raceLineOffset>0,'rear reservation blocked the only physically free bypass');
  assert.equal(queueLeader.overtakingTargetName,'');
  // A real yellow-flag approach may avoid a wreck, but cannot pass a moving rival.
  const cautious=car(250,0,28), pace=car(270,0,18), wreck=car(400,0);
  cautious.brain=NeuralNetwork.createTrainedDriverNetwork(25);cautious.currentCheckpointIdx=3;cautious.mistakesEnabled=false;
  wreck.isAlive=false;wreck.eliminationReason='car';
- for(let step=0;step<300;step++) {
+ for(let step=0;step<600;step++) {
    updateRaceSafety([cautious,pace,wreck],circuit);assert.equal(cautious.yellowFlag,true);
-   planRaceLine(cautious,[cautious,pace,wreck],circuit,1/60);cautious.updateSensors(circuit);
+   planRaceLine(cautious,[cautious,pace,wreck],circuit,1/120);cautious.updateSensors(circuit);
    const motion=captureMotion([cautious,pace,wreck]);
-   cautious.updatePhysics(avoidTraffic(cautious,[cautious,pace,wreck],cautious.getAIControl(circuit),circuit),1/60,circuit);
-   pace.pos.x+=18/60;resolveTraffic([cautious,pace,wreck],motion);
+   cautious.updatePhysics(avoidTraffic(cautious,[cautious,pace,wreck],cautious.getAIControl(circuit),circuit),1/120,circuit);
+   pace.pos.x+=18/120;resolveTraffic([cautious,pace,wreck],motion);
    assert.ok(cautious.pos.x<pace.pos.x,'moving rival was passed under yellow');
    assert.ok(cautious.isAlive,'yellow approach caused a crash');
  }
@@ -156,12 +157,12 @@ try {
  const yellowWreck=car(250,0);yellowWreck.isAlive=false;
  for(const c of yellowQueue) {c.brain=NeuralNetwork.createTrainedDriverNetwork(25);c.currentCheckpointIdx=3;c.mistakesEnabled=false;}
  const yellowField=[...yellowQueue,yellowWreck];
- for(let step=0;step<1500 && yellowQueue.some(c=>c.pos.x<280);step++) {
+ for(let step=0;step<3000 && yellowQueue.some(c=>c.pos.x<280);step++) {
    updateRaceSafety(yellowField,circuit);
    const motion=captureMotion(yellowField);
    for(const c of yellowQueue) {
-     planRaceLine(c,yellowField,circuit,1/60);c.updateSensors(circuit);
-     c.updatePhysics(avoidTraffic(c,yellowField,c.getAIControl(circuit),circuit),1/60,circuit);
+     planRaceLine(c,yellowField,circuit,1/120);c.updateSensors(circuit);
+     c.updatePhysics(avoidTraffic(c,yellowField,c.getAIControl(circuit),circuit),1/120,circuit);
    }
    resolveTraffic(yellowField,motion);
    assert.ok(yellowQueue.every(c=>c.isAlive),'yellow queue crashed while bypassing');
@@ -179,12 +180,12 @@ try {
    assert.equal(waiting.wreckRemoved,false,'a live car is never cleared');
    assert.ok(waiting.isAlive);assert.equal(waiting.yellowFlag,false);
    waiting.currentCheckpointIdx=3;
-   for(let i=0;i<120;i++) waiting.updatePhysics(avoidTraffic(waiting,[waiting,obstruction],{throttle:1,brake:0,steer:0},circuit),1/60,circuit);
+   for(let i=0;i<240;i++) waiting.updatePhysics(avoidTraffic(waiting,[waiting,obstruction],{throttle:1,brake:0,steer:0},circuit),1/120,circuit);
    assert.ok(waiting.pos.x>215,'queue did not resume after marshal clearance');
  }
  // Waiting behind blocked traffic is not a driver-stagnation DNF.
  const queued=car(150,0),blocked=car(156,0);queued.brain=NeuralNetwork.createTrainedDriverNetwork(25);queued.currentCheckpointIdx=2;queued.timeSinceCheckpoint=9.98;
- for(let step=0;step<120;step++) queued.updatePhysics(avoidTraffic(queued,[queued,blocked],{throttle:1,brake:0,steer:0},circuit),1/60,circuit);
+ for(let step=0;step<240;step++) queued.updatePhysics(avoidTraffic(queued,[queued,blocked],{throttle:1,brake:0,steer:0},circuit),1/120,circuit);
  assert.ok(queued.isAlive);assert.equal(queued.timeSinceCheckpoint,9.98);
  // A removed wreck has neither rendering nor physical collision presence.
  const removed=car(400,0);removed.isAlive=false;removed.wreckRemoved=true;
@@ -206,8 +207,8 @@ try {
  for(const initialSeed of [145,456,789]) {
    let seed=initialSeed;Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
    const gp=Presets.createGrandPrixTrack(14),pop=new Population(10,gp);
-   for(let step=0;step<120*60;step++) {
-     pop.update(1/60,gp);
+   for(let step=0;step<120*120;step++) {
+     pop.update(1/120,gp);
      for(let i=0;i<pop.cars.length;i++) for(let j=i+1;j<pop.cars.length;j++) assert.equal(overlap(pop.cars[i],pop.cars[j]),false,`rendered training bodies overlapped at seed ${initialSeed}, step ${step}, pair ${i}/${j}`);
    }
    checked.push({seed:initialSeed,laps:pop.teamRecords.reduce((sum,r)=>sum+r.lapsCount,0)});

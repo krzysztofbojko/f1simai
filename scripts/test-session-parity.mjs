@@ -25,7 +25,7 @@ try {
   const fuel = await load('fuel');
   const { RaceSession } = await load('session');
   const { Presets } = await load('presets');
-  const dt = 1 / 60;
+  const dt = 1 / 120;
 
   // A long rectangle: straights of 600 m, corners at both ends.
   const raw = [[0,0],[100,0],[200,0],[300,0],[400,0],[500,0],[600,0],[600,200],[500,200],[400,200],[300,200],[200,200],[100,200],[0,200]].map(p => new Vector2(...p));

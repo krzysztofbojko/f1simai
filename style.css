@@ -999,9 +999,22 @@ input[type="checkbox"] {
 
 .selection-banner-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
+
+.setup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+}
+.setup-panel h4 { margin: 0; font-size: 13px; color: var(--text-main); }
+.setup-panel > small { font-size: 12px; line-height: 1.4; color: var(--text-muted); }
 
 .selection-action-btn,
 .selection-clear-btn {
@@ -1743,6 +1756,8 @@ input[type="checkbox"] {
   will-change: transform;
 }
 
+/* A driver badge is never covered by the name of a sector or a pit box. */
+.car-label { z-index: 1; }
 .car-label.strong { font: 700 10px/16px var(--font-mono); }
 .car-label.leader { color: var(--f1-cyan); border-color: var(--f1-cyan); border-width: 1.5px; background: rgba(10, 16, 22, 0.92); }
 .car-label.player { color: #ff9e3b; border-color: var(--f1-papaya); border-width: 1.5px; background: rgba(24, 18, 10, 0.92); }
@@ -1816,16 +1831,17 @@ input[type="checkbox"] {
   bottom: 12px;
   z-index: 5;
   pointer-events: none;
-  padding-top: 8px;
-  font: 10px var(--font-mono);
-  color: rgba(255, 255, 255, 0.6);
-  text-shadow: 0 1px 2px #000;
+  padding: 10px 8px 5px;
+  font: 12px var(--font-mono);
+  color: #fff;
+  background: rgba(9, 11, 14, 0.78);
+  border-radius: 4px;
 }
 .map-scale::before {
   content: "";
   position: absolute;
-  top: 0;
-  left: 0;
+  top: 2px;
+  left: 8px;
   width: 50px;
   height: 6px;
   border: 2px solid rgba(0, 210, 190, 0.7);

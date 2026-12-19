@@ -8,6 +8,7 @@ import { captureMotion, avoidTraffic, resolveTraffic, computeWake } from '../phy
 import { Car, LapFinishEvent, TrajectoryPoint, driverInputCount } from '../physics/Car';
 import { NeuralNetwork, TopologySpecifier } from './NeuralNetwork';
 import { Track } from '../track/Track';
+import { DEFAULT_SETUP, clampSetups, type CarSetup, type CarSetups } from '../physics/CarSetup';
 import type { TrackConditions } from '../physics/Weather';
 import { FUEL_PER_METRE, trainingFuelKg } from '../race/RaceFuel';
 import { LearningStats } from './LearningStats';
@@ -60,6 +61,8 @@ export interface PopulationSettings {
   supervisorMode?: SupervisorMode;
   /** Cars in the field (1..MAX_CARS, default MAX_CARS). */
   carCount?: number;
+  /** Car setups by driver colour (see `Population.carSetups`). */
+  carSetups?: CarSetups;
 }
 
 export interface LapLeaderboardEntry {
@@ -183,6 +186,7 @@ export class Population {
     { teamName: 'Williams Racing', carName: 'FW46', driverName: 'Logan Sargeant', color: '#64C4FF' },
   ];
   public static readonly MAX_CARS = Population.F1_TEAMS.length;
+  static readonly COLORS: readonly string[] = Population.F1_TEAMS.map(t => t.color);
 
   /** Team of the car in slot `i`: the first entry of its team in F1_TEAMS (its pit crew and box). */
   static teamIndexOf(i: number): number {
@@ -200,8 +204,28 @@ export class Population {
     if (typeof settings.startingFuelKg === 'number' && Number.isFinite(settings.startingFuelKg)) this.startingFuelKg = settings.startingFuelKg;
     this.driverPressure = normalizePressure(settings.driverPressure ?? 0);
     if (settings.supervisorMode) this.supervisor.mode = settings.supervisorMode;
+    this.setups = clampSetups(settings.carSetups, Population.COLORS);
     this.initPopulation(track);
   }
+
+  private setups: CarSetups = {};
+  /**
+   * Setups that differ from the calibrated car, by driver colour. The field owns them, so every car
+   * built for a driver (new generation, inputs, network or field size) gets that driver's setup.
+   */
+  get carSetups(): Readonly<CarSetups> { return this.setups; }
+
+  setCarSetup(color: string, setup: Partial<CarSetup>): void {
+    this.setCarSetups({ ...this.setups, [color]: setup });
+  }
+
+  /** Replaces all setups. A lap already under way is then driven on two setups: it evaluates nothing. */
+  setCarSetups(setups: unknown): void {
+    this.setups = clampSetups(setups, Population.COLORS);
+    for (const car of this.cars) if (this.fitSetup(car) && car.lapTime > 0) car.lapCompromised = true;
+  }
+
+  private fitSetup(car: Car): boolean { return car.applySetup(this.setups[car.color] ?? DEFAULT_SETUP); }
 
   /**
    * A full field with the session's settings, so a new track, a clean slate or an island
@@ -285,6 +309,7 @@ export class Population {
       this.startingFuelKg,
       this.rayCount
     );
+    this.fitSetup(car);
     car.teamIndex = Population.teamIndexOf(i);
     car.lineSearchSeed = i;
     car.lineSearch = new LineSearch(i);
@@ -949,6 +974,7 @@ export class Population {
         this.startingFuelKg,
         this.rayCount
       );
+      this.fitSetup(newCar);
       newCar.teamIndex = Population.teamIndexOf(i);
       newCar.lineSearchSeed = this.cars[i]?.lineSearchSeed ?? i;
       if (this.cars[i]) newCar.pace = this.cars[i].pace;

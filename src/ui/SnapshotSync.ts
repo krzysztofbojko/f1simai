@@ -1,4 +1,5 @@
 import { Vector2 } from '../math/Vector2';
+import { PHYSICS_HZ } from '../physics/SimConfig';
 import type { Car } from '../physics/Car';
 import type { Population, LapLeaderboardEntry } from '../ai/Population';
 import type { Track } from '../track/Track';
@@ -41,11 +42,33 @@ export interface SyncTarget {
 }
 
 /**
+ * A snapshot array that is copied onto a display field only when it is new. The worker hands over the
+ * very same array until its data changes, and the racing-line overlay rebuilds its geometry whenever
+ * the array it is given is a new one. If the page has replaced the array it holds (a new display field,
+ * a reset), the data is copied again, as when every snapshot overwrote it.
+ */
+class MirroredArray<T> {
+  private source: readonly T[] | null = null;
+  private shown: T[] | null = null;
+
+  /** The array the display field should hold: `held` while it still is the copy of `source`, else a new copy. */
+  pick(source: T[], held: T[], copy: (item: T) => T): T[] {
+    if (source === this.source && held === this.shown) return held;
+    this.source = source;
+    this.shown = source.map(copy);
+    return this.shown;
+  }
+}
+
+/**
  * Applies worker snapshots to the page. The page keeps a display copy of the field (cars, records,
  * lines, history) that only this class writes from the snapshots; it never simulates.
  */
 export class SnapshotSync {
   readonly session: SessionView = emptySessionView();
+  private readonly line = new MirroredArray<SimSnapshot['bestRacingLine'][number]>();
+  private readonly speeds = new MirroredArray<number>();
+  private readonly history = new MirroredArray<SimSnapshot['learningHistory'][number]>();
 
   apply(snapshot: SimSnapshot, target: SyncTarget): void {
     const { population, track, playerCar } = target;
@@ -69,9 +92,9 @@ export class SnapshotSync {
       }
     }
 
-    population.bestRacingLine = snapshot.bestRacingLine.map(p => ({ ...p }));
-    population.leaderCheckpointSpeeds = [...snapshot.leaderCheckpointSpeeds];
-    population.learningHistory = snapshot.learningHistory.map(h => ({ ...h }));
+    population.bestRacingLine = this.line.pick(snapshot.bestRacingLine, population.bestRacingLine, p => ({ ...p }));
+    population.leaderCheckpointSpeeds = this.speeds.pick(snapshot.leaderCheckpointSpeeds, population.leaderCheckpointSpeeds, speed => speed);
+    population.learningHistory = this.history.pick(snapshot.learningHistory, population.learningHistory, h => ({ ...h }));
     population.globalBestLap = snapshot.globalBestLap;
     population.generation = snapshot.generation;
 
@@ -168,7 +191,7 @@ function syncSettingControls(snapshot: SimSnapshot): void {
     if (status) {
       status.textContent = islands.count === 0 ? 'Wyłączone: trening na jednym rdzeniu.'
         : !islands.running ? `${islands.count} wysp wstrzymanych (pauza, kwalifikacje lub wyścig).`
-        : `${islands.count} wysp · ${islands.stepsPerSecond > 0 ? `${Math.round(islands.stepsPerSecond / 60)}× czasu rzeczywistego łącznie` : 'rozgrzewka…'} · przejęte modele: ${islands.adopted}`;
+        : `${islands.count} wysp · ${islands.stepsPerSecond > 0 ? `${Math.round(islands.stepsPerSecond / PHYSICS_HZ)}× czasu rzeczywistego łącznie` : 'rozgrzewka…'} · przejęte modele: ${islands.adopted}`;
     }
   }
 

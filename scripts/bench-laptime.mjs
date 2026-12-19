@@ -1,5 +1,5 @@
 // Learning benchmark: train the full field headless and report how fast and how wide the cars drive.
-// node scripts/bench-laptime.mjs [seconds=600] [seeds=145,456,789] [track=gp|oval]
+// node scripts/bench-laptime.mjs [seconds=600] [seeds=145,456,789] [track=gp|oval] [hz=120]
 import { build } from 'vite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,8 @@ try {
   const seconds = Number(process.argv[2] ?? 600);
   const seeds = (process.argv[3] ?? '145,456,789').split(',').map(Number);
   const trackName = process.argv[4] ?? 'gp';
+  const hz = Number(process.argv[5] ?? 120);
+  const dt = 1 / hz;
   const seeded = seed => () => { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed / 4294967296; };
   const median = values => { const s = [...values].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
   const results = [];
@@ -25,7 +27,7 @@ try {
     const late = new Map();
     let step = 0;
     pop.onLapCompleted = (car, event) => {
-      if (event.compromised || step < seconds * 60 * 0.8) return;
+      if (event.compromised || step < seconds * hz * 0.8) return;
       if (!late.has(car.color)) late.set(car.color, []);
       late.get(car.color).push(event.lapTime);
     };
@@ -33,8 +35,8 @@ try {
     let offRoad = 0, frames = 0;
     const lateral = [];
     const curve = [];
-    for (step = 0; step < seconds * 60; step++) {
-      pop.update(1 / 60, track);
+    for (step = 0; step < seconds * hz; step++) {
+      pop.update(dt, track);
       if (step % 10 !== 0) continue;
       for (const car of pop.cars) {
         if (!car.isAlive) continue;

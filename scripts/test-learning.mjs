@@ -55,7 +55,7 @@ try {
     const { population, car, record, saved } = fixture();
     noPhysics(car); car.fitness = 10000; car.timeSinceCheckpoint = 0;
     car.brain.layers[0].weights[0][0] = 12345;
-    population.update(1 / 60, track);
+    population.update(1 / 120, track);
     assert.equal(parameters(record.bestBrain), saved, 'checkpoint fitness overwrote the lap champion');
   }
   // Crashing with a higher peak restores the PB instead of saving the failed trial.
@@ -64,7 +64,7 @@ try {
     car.brain.layers[0].weights[0][0] = 12345;
     car.peakFitness = 20000; car.isAlive = false; car.respawnTimer = 0; car.wreckRemoved = true;
     car.replayBuffer = [{ inputs: [], targets: [0, 0, 0], reward: 1 }]; car.replayStepTimer = 89;
-    population.update(1 / 60, track);
+    population.update(1 / 120, track);
     assert.equal(parameters(record.bestBrain), saved);
     assert.equal(parameters(car.brain), saved, 'respawn restored a failed trial');
     assert.equal(car.replayBuffer.length, 0); assert.equal(car.replayStepTimer, 0);
@@ -81,7 +81,7 @@ try {
     car.fitness = 30000; car.brain.layers[0].weights[0][0] = 12345;
     const active = parameters(car.brain);
     car.replayBuffer = [{ inputs: [], targets: [0, 0, 0], reward: 1 }];
-    population.update(1 / 60, track);
+    population.update(1 / 120, track);
     assert.equal(population.generation, 2);
     assert.equal(population.cars[0], car, 'automatic generation teleported a proven driver');
     assert.deepEqual([car.pos.x, car.pos.y, car.vel.x, car.vel.y, car.lapTime, car.currentLap, car.fuelKg], [450, 200, 20, 3, 12.34, 7, 49]);
@@ -105,7 +105,7 @@ try {
     if(reason==='timeout') {population.generationTimer=population.generationMaxTimeBeforeFirstLap;population.isGracePeriodActive=true;population.graceTimer=population.graceMaxTime;}
     if(reason==='stagnation') {population.generationTimer=200;population.stagnationTimer=population.stagnationMaxTime;population.generationMaxProgress=10000;}
     const brain=car.brain, before=parameters(brain);
-    population.update(1/60,track);
+    population.update(1/120,track);
     assert.equal(population.generation,2,reason+' did not advance the cycle');
     assert.equal(population.cars[0],car,reason+' restarted a living driver without a PB');
     assert.equal(car.brain,brain);assert.equal(parameters(car.brain),before);
@@ -155,10 +155,10 @@ try {
     Math.random = () => { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed / 4294967296; };
     const population = new Population(10, track);
     let automaticTransitions = 0, preservedDrivers = 0;
-    for (let step = 0; step < 24000; step++) {
+    for (let step = 0; step < 48000; step++) {
       const previousGeneration = population.generation;
       const previousCars = [...population.cars];
-      population.update(1 / 60, track);
+      population.update(1 / 120, track);
       if (population.generation !== previousGeneration) {
         automaticTransitions++;
         for (let i = 0; i < previousCars.length; i++) {

@@ -113,11 +113,19 @@ export class Labels {
     }
     for (let i = used; i < this.cars.length; i++) this.cars[i].hide();
 
+    // Zoomed out, the pit boxes are closer than their names: a name that would cover another static
+    // label waits until there is room for it.
     let s = 0;
-    for (const label of statics) {
-      if (!rig.worldToScreen(label.x, label.y, 0.5, this.p)) continue;
-      if (!this.statics[s]) this.statics[s] = new Slot(this.layer);
-      this.statics[s++].show(label.text, `track-label ${label.className}`, this.p.x, this.p.y, label.color);
+    this.placed.length = 0;
+    for (const pit of [false, true]) {
+      for (const label of statics) {
+        if ((label.className === 'pit') !== pit || !rig.worldToScreen(label.x, label.y, 0.5, this.p)) continue;
+        const w = label.text.length * (pit ? 8 : 9) * CHAR_WIDTH + 14, h = pit ? 14 : 16, x = this.p.x - w / 2, y = this.p.y - h / 2;
+        if (pit && this.overlaps(x, y, w, h)) continue;
+        this.placed.push(x, y, w, h);
+        if (!this.statics[s]) this.statics[s] = new Slot(this.layer);
+        this.statics[s++].show(label.text, `track-label ${label.className}`, this.p.x, this.p.y, label.color);
+      }
     }
     for (let i = s; i < this.statics.length; i++) this.statics[i].hide();
 

@@ -1,83 +1,43 @@
 import { normalizePressure } from '../ai/DriverPressure';
 import { captureMotion, resolveTraffic, avoidTraffic } from '../physics/Traffic';
-import { Track, TimingGate } from '../track/Track';
+import { Track } from '../track/Track';
 import { Presets } from '../track/Presets';
 import { Population, LapLeaderboardEntry, clampCarCount } from '../ai/Population';
-import { Car, CarControl, TrajectoryPoint, driverInputCount } from '../physics/Car';
-import { clampStressShare } from '../physics/SimConfig';
+import { Car, CarControl, driverInputCount } from '../physics/Car';
+import { clampStressShare, PHYSICS_DT } from '../physics/SimConfig';
 import { DRAWN_POINT_GAP, Spline } from '../math/Spline';
 import { Vector2 } from '../math/Vector2';
 import { TopologySpecifier } from '../ai/NeuralNetwork';
 import { RaceSession, type RaceState, type RaceStanding, type QualifyingSnapshot, type FastestPitStop } from '../race/RaceSession';
 import { isCompound } from '../physics/Tyres';
+import type { CarSetups } from '../physics/CarSetup';
 import { toCarView, type CarView } from './CarView';
+import { SlowFieldSender, type SlowFields, type WithOptionalSlowFields } from './SnapshotDelta';
 import { Weather, isWeatherScenario, type WeatherScenario, type WeatherState } from '../physics/Weather';
 import { applyDriverModel, exportDriver, mergeBetterDrivers, serializeTrack } from '../ai/Islands';
 import type { LearningStatsView } from '../ai/LearningStats';
 import { insights, type Insight } from '../ai/LearningInsights';
 import { learningLog, type CornerLogRow, type LearningLog } from '../ai/LearningLog';
 import type { SupervisorMode } from '../ai/TrainingSupervisor';
+import { COMPUTE_PROFILE_PRESETS, resolveComputeProfile, type ComputeProfile, type ComputeProfileOptions, type ComputeProfileConfig } from './ComputeProfiles';
 
 export type { TopologySpecifier, RaceState, RaceStanding, QualifyingSnapshot };
 export type { CarView as SerializedCar, SerializedRay } from './CarView';
 
-export type ComputeProfile = 'eco' | 'balanced' | 'performance' | 'turbo';
+export type { ComputeProfile, ComputeProfileOptions, ComputeProfileConfig };
 
-export interface ComputeProfileOptions {
-  stepsPerTick?: number;
-  snapshotIntervalMs?: number;
-  headless?: boolean;
-}
-
-export interface ComputeProfileConfig {
-  profile: ComputeProfile;
-  stepsPerTick: number;
-  snapshotIntervalMs: number;
-  headless: boolean;
-  maxSubStepsBudget: number;
-}
-
-export const COMPUTE_PROFILE_PRESETS: Record<ComputeProfile, ComputeProfileConfig> = {
-  eco: {
-    profile: 'eco',
-    stepsPerTick: 1,
-    snapshotIntervalMs: 33, // ~30 Hz snapshot rate
-    headless: false,
-    maxSubStepsBudget: 15
-  },
-  balanced: {
-    profile: 'balanced',
-    stepsPerTick: 1,
-    snapshotIntervalMs: 16, // ~60 Hz full fidelity
-    headless: false,
-    maxSubStepsBudget: 200
-  },
-  performance: {
-    profile: 'performance',
-    stepsPerTick: 5,
-    snapshotIntervalMs: 33, // ~30 Hz throttled snapshots
-    headless: false,
-    maxSubStepsBudget: 250
-  },
-  turbo: {
-    profile: 'turbo',
-    stepsPerTick: 50,
-    snapshotIntervalMs: 200, // 5 Hz stats updates
-    headless: true,
-    maxSubStepsBudget: 300
-  }
-};
-
-export interface SimSnapshot {
+/**
+ * What the page sees. The `SlowFields` (racing line, checkpoint speeds, learning history, timing
+ * gates) are posted only when they change; `SimBridge` completes every snapshot with the last copy,
+ * and an unchanged field is the same array object in each snapshot.
+ */
+export interface SimSnapshot extends SlowFields {
   /** Simulated seconds since the worker started; the display interpolates car motion on it. */
   simTime: number;
   driverPressure: number;
   cars: CarView[];
   playerCar: CarView | null;
-  bestRacingLine: TrajectoryPoint[];
-  leaderCheckpointSpeeds: number[];
   teamStandings: LapLeaderboardEntry[];
-  learningHistory: { time: number; bestLap: number; avgLap: number; teamColor: string }[];
   aliveCount: number;
   globalBestLap: number | null;
   generation: number;
@@ -85,7 +45,6 @@ export interface SimSnapshot {
   activeCarBrainJson?: string;
   cpuCores: number;
   speedMultiplier: number | 'max';
-  timingGates: TimingGate[];
   /** Fastest valid time of each of the four sectors in this session. */
   sessionBestSectors: (number | null)[];
   raceState: RaceState;
@@ -109,6 +68,9 @@ export interface SimSnapshot {
   topology?: TopologySpecifier;
   islands?: IslandStatus;
 }
+
+/** A snapshot as posted: the slow fields are left out when they did not change. */
+export type WireSnapshot = WithOptionalSlowFields<SimSnapshot>;
 
 /** The learning diagnostics panel's data, requested about once a second while it is open. */
 export interface LearningReport extends LearningStatsView {
@@ -156,27 +118,8 @@ let lastSnapshotTime = 0;
 let currentTopology: TopologySpecifier = 'Standard';
 
 function applyComputeProfile(profile: ComputeProfile, options?: ComputeProfileOptions): void {
-  const preset = COMPUTE_PROFILE_PRESETS[profile] || COMPUTE_PROFILE_PRESETS.balanced;
-  currentProfile = preset.profile;
-  currentProfileConfig = {
-    profile: preset.profile,
-    stepsPerTick: preset.stepsPerTick,
-    snapshotIntervalMs: preset.snapshotIntervalMs,
-    headless: preset.headless,
-    maxSubStepsBudget: preset.maxSubStepsBudget
-  };
-
-  if (options) {
-    if (typeof options.stepsPerTick === 'number' && Number.isFinite(options.stepsPerTick)) {
-      currentProfileConfig.stepsPerTick = Math.max(1, Math.min(currentProfileConfig.maxSubStepsBudget, Math.round(options.stepsPerTick)));
-    }
-    if (typeof options.snapshotIntervalMs === 'number' && Number.isFinite(options.snapshotIntervalMs)) {
-      currentProfileConfig.snapshotIntervalMs = Math.max(10, Math.min(2000, Math.round(options.snapshotIntervalMs)));
-    }
-    if (typeof options.headless === 'boolean') {
-      currentProfileConfig.headless = options.headless;
-    }
-  }
+  currentProfileConfig = resolveComputeProfile(profile, options);
+  currentProfile = currentProfileConfig.profile;
 
   // Force immediate snapshot on next tick with new profile settings
   lastSnapshotTime = 0;
@@ -189,6 +132,8 @@ let startingFuelKg = 105;
 let driverPressure = 0;
 /** Cars in the training field (the same field then qualifies and races). */
 let carCount = Population.MAX_CARS;
+/** Car setups by driver colour: a setting, so new tracks and the clean slate keep them. */
+let carSetups: Readonly<CarSetups> = {};
 /** Models of the drivers the field size left out, by colour: they come back, and are saved, as they were. */
 const parkedDrivers = new Map<string, any>();
 let mutationRate = 0.09;
@@ -234,7 +179,7 @@ function exportAllDrivers(): any[] {
 
 function islandSetupMessage(): object {
   return { type: 'SETUP', version: islandVersion, track: serializeTrack(track), rayCount, topology: currentTopology,
-    driverPressure, mutationRate, startingFuelKg, stressLapShare: Car.config.stressLapShare, drivers: exportAllDrivers(), carCount,
+    driverPressure, mutationRate, startingFuelKg, stressLapShare: Car.config.stressLapShare, drivers: exportAllDrivers(), carCount, carSetups,
     weatherScenario: weather.scenario, weatherSeed: weatherSeed() };
 }
 
@@ -275,7 +220,7 @@ function resetIslands(): void {
 }
 
 function configureIslands(): void {
-  for (const worker of islands) worker.postMessage({ type: 'CONFIG', driverPressure, mutationRate, startingFuelKg, stressLapShare: Car.config.stressLapShare, weatherScenario: weather.scenario });
+  for (const worker of islands) worker.postMessage({ type: 'CONFIG', driverPressure, mutationRate, startingFuelKg, stressLapShare: Car.config.stressLapShare, weatherScenario: weather.scenario, carSetups });
 }
 
 /** Islands train only while the main field trains: not when paused, in qualifying or in a race. */
@@ -302,7 +247,10 @@ function learningReport(): LearningReport {
   return { ...view, simTime, sessionState: session.state, islands: islandStatus(), insights: learningInsights(view) };
 }
 
-function createSnapshot(): SimSnapshot {
+const slowFields = new SlowFieldSender();
+
+/** Every call must be posted: the slow fields it leaves out are the ones the page already has. */
+function createSnapshot(): WireSnapshot {
   const isHeadless = currentProfileConfig.headless;
   const leader = population.currentLeader;
   const targetCar = activeSelectedColor
@@ -334,10 +282,13 @@ function createSnapshot(): SimSnapshot {
     driverPressure: population.driverPressure,
     cars: serializedCars,
     playerCar: serializedPlayer,
-    bestRacingLine: population.bestRacingLine.map(p => ({ ...p })),
-    leaderCheckpointSpeeds: [...population.leaderCheckpointSpeeds],
+    ...slowFields.changed({
+      bestRacingLine: population.bestRacingLine,
+      leaderCheckpointSpeeds: population.leaderCheckpointSpeeds,
+      learningHistory: population.learningHistory,
+      timingGates: track.timingGates
+    }),
     teamStandings: population.teamStandings,
-    learningHistory: population.learningHistory.map(h => ({ ...h })),
     aliveCount: population.aliveCount,
     globalBestLap: population.globalBestLap,
     generation: population.generation,
@@ -346,7 +297,6 @@ function createSnapshot(): SimSnapshot {
     cpuCores: detectedCores,
     speedMultiplier,
     simTime,
-    timingGates: track.timingGates.map(g => ({ ...g })),
     sessionBestSectors: [...session.sessionBestSectors],
     raceState: session.state,
     raceTotalLaps: session.totalLaps,
@@ -371,7 +321,7 @@ function createSnapshot(): SimSnapshot {
 /** A new field on the current track with every user setting (rays, topology, pressure, mutation, fuel) and the session hooks. */
 function createPopulation(): Population {
   parkedDrivers.clear();
-  const next = Population.create(track, { rayCount, topology: currentTopology, driverPressure, mutationRate, startingFuelKg, supervisorMode, carCount });
+  const next = Population.create(track, { rayCount, topology: currentTopology, driverPressure, mutationRate, startingFuelKg, supervisorMode, carCount, carSetups });
   next.onLapCompleted = (car, event) => session.onLapCompleted(car, event);
   return next;
 }
@@ -405,7 +355,7 @@ function runSimulationSteps(): void {
 
   let steps = speedMultiplier === 'max' ? currentProfileConfig.maxSubStepsBudget : 0;
 
-  const fixedDt = 1 / 60;
+  const fixedDt = PHYSICS_DT;
   if (speedMultiplier !== 'max') {
     const rate = (currentProfile === 'balanced' ? 1 : currentProfileConfig.stepsPerTick)
       * (typeof speedMultiplier === 'number' ? speedMultiplier : 1);
@@ -487,7 +437,7 @@ setInterval(simLoop, 16);
 /** Messages after which islands restart from the main field, or only take new settings. */
 const ISLAND_RESET_MESSAGES = new Set(['SET_CAR_COUNT', 'SET_TOPOLOGY', 'SET_TRACK_WIDTH', 'SET_PRESET', 'SET_CUSTOM_TRACK', 'SET_LIDAR_COUNT',
   'RESET_POPULATION', 'CLEAR_LEARNING', 'RESET_SINGLE_BRAIN', 'RESET_BEST_TIMES', 'LOAD_BRAIN', 'LOAD_ALL_MODELS']);
-const ISLAND_CONFIG_MESSAGES = new Set(['SET_DRIVER_PRESSURE', 'SET_MUTATION', 'SET_FUEL', 'SET_STRESS_LAPS']);
+const ISLAND_CONFIG_MESSAGES = new Set(['SET_DRIVER_PRESSURE', 'SET_MUTATION', 'SET_FUEL', 'SET_STRESS_LAPS', 'SET_CAR_SETUP']);
 
 // Message handling from Main Thread
 self.onmessage = (e: MessageEvent) => {
@@ -504,6 +454,8 @@ self.onmessage = (e: MessageEvent) => {
     case 'INIT': {
       driverPressure = normalizePressure(data.driverPressure ?? 0);
       population.setDriverPressure(driverPressure, true);
+      population.setCarSetups(data.carSetups);
+      carSetups = population.carSetups;
       if (data.carCount !== undefined) setCarCount(data.carCount);
       if (data.topology) {
         currentTopology = data.topology as TopologySpecifier;
@@ -830,6 +782,14 @@ self.onmessage = (e: MessageEvent) => {
             car.manualControl = playerControl;
           }
         }
+      }
+      break;
+    }
+
+    case 'SET_CAR_SETUP': {
+      if (typeof data.carColor === 'string') {
+        population.setCarSetup(data.carColor, data.setup ?? {});
+        carSetups = population.carSetups;
       }
       break;
     }

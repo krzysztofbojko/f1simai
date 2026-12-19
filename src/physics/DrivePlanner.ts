@@ -335,7 +335,7 @@ export function planDrive(car: Car, track: Track, leaderSpeeds?: number[]): Driv
     steer = Math.max(-1, Math.min(1, pursuitAngle / car.maxSteerAngle));
     throttle = car.speed > 12 ? 0 : Math.abs(pursuitAngle) < 0.8 ? 0.22 : 0.1;
     // Soft ground can hold a car at a standstill: push harder the longer it has not moved.
-    car.offRoadStillTime = car.speed < 1.5 ? car.offRoadStillTime + 1 / 60 : 0;
+    car.offRoadStillTime = car.speed < 1.5 ? car.offRoadStillTime + car.lastStepDt : 0;
     if (car.speed < 4) throttle = Math.min(1, Math.max(throttle, 0.22) + car.offRoadStillTime * 0.4);
     brake = car.speed > 18 ? 0.45 : car.speed > 10 ? 0.15 : 0;
   }
